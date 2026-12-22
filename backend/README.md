@@ -25,8 +25,11 @@ backend/
 │   ├── main.py        FastAPI app, auth, endpoints, dispatch of power actions
 │   ├── config.py      Loads machines.yaml into Machine objects
 │   ├── rules.py       Decides actions, warnings and problems per machine
-│   ├── proxmox.py     Proxmox VE API client (node and VM state, power actions)
-│   └── system.py      Wake-on-LAN, SSH power, Pi power and metrics, reachability
+│   ├── proxmox.py     Proxmox VE API client (node and VM state, power actions, task status)
+│   ├── notifications.py  In-memory list of failed actions and checks, for GET /api/notifications
+│   ├── wol.py         Wake-on-LAN network card check (ethtool over SSH), cached and run in the background
+│   └── system.py      Wake-on-LAN packet, SSH power and ethtool, Pi power and metrics, reachability
+├── host/              Pi power helper (root service) and its systemd unit
 ├── tests/             pytest suite (no live calls; Proxmox is mocked)
 ├── machines.example.yaml   Template for machines.yaml
 ├── machines.yaml      Your inventory (gitignored)
@@ -82,6 +85,8 @@ machines:
     ssh: { user: root, port: 22 }      # optional; enables the SSH button and SSH power actions
     shutdown_warning: "..."            # optional one-off text, appended to the generated warning
     reboot_warning: "..."              # optional one-off text
+    wol_interface: eno1                # optional; network interface for the ethtool check (boxes with ssh)
+    runs_backend: true                 # Pi only: this is the machine the backend runs on (CPU and RAM come from it)
     wol_timeout_seconds: 90            # optional, default 90
     wol_timeout_message: "..."         # optional
 ```
@@ -94,7 +99,9 @@ Fields:
 | `local_ip`, `tailscale_ip` | Reachability checks. The app's SSH button uses `tailscale_ip` if set, otherwise `local_ip`. |
 | `mac`, `broadcast_ip` | Wake-on-LAN. Without them, `start` is not offered. |
 | `proxmox_node`, `proxmox_vmid` | Status, metrics and power for Proxmox machines. |
-| `ssh` | SSH button, and shutdown/reboot over SSH for `boxes` machines that are not Proxmox. |
+| `ssh` | SSH button, shutdown/reboot over SSH for `boxes` machines that are not Proxmox, and the ethtool check. |
+| `wol_interface` | Network interface whose Wake-on-LAN setting is checked with `ethtool` (needs `ssh`). |
+| `runs_backend` | Set on the Pi that runs the backend. Without it the Pi is only pinged and shows no CPU or RAM. |
 
 Machine types:
 
@@ -175,6 +182,16 @@ Returns a list of machine objects, one per machine in `machines.yaml`. Every cal
 
 The same object for one machine. Unknown id: `404`.
 
+### `GET /api/notifications?since=...`
+
+Failed actions and checks, newest first, for the app's Notifications page. Each entry has `time`, `level` (`info`, `warning` or `error`), `machine_id` (or `null`) and `message`. `since` works like the logs: only newer entries are returned. Raised by:
+
+- failed power requests
+- failed Proxmox VM tasks: followed for up to 3 minutes after the start or stop (a node shutdown or reboot is not followed, because it takes the API down)
+- Wake-on-LAN check results that fail, cannot run, or recover (see [How actions are decided](#how-actions-are-decided))
+
+The list keeps the last 200 entries in memory, so it is cleared when the backend restarts.
+
 ### `POST /api/machines/{id}/power`
 
 Body:
@@ -189,7 +206,7 @@ Success:
 { "ok": true, "message": "Shutdown requested" }
 ```
 
-For `start` on a `boxes` machine, the response also carries the wait rules. The app waits `timeout_seconds` for the machine to come online and shows `timeout_message` if it does not:
+For `start` on a `boxes` or `vm` machine, the response also carries the wait rules. The app waits `timeout_seconds` for the machine to come online and shows `timeout_message` if it does not. Boxes use their `wol_timeout_*` settings; VMs use a fixed 2 minutes:
 
 ```json
 {
@@ -214,7 +231,7 @@ The backend checks the rules on every request and never trusts the app's confirm
 
 ### `GET /api/logs?limit=200&since=...`
 
-Recent backend log entries, newest first (`limit` 1 to 1000, default 200). `since` is an ISO 8601 time with a timezone; older entries are skipped. The app sends the time it was opened. Machine status changes are logged here too, not every Proxmox poll. Read from `data/logs/backend.log`, a rotating JSON-lines file (5 MB per file, 3 kept).
+Recent backend log entries, newest first (`limit` 1 to 1000, default 200). `since` is an ISO 8601 time with a timezone; older entries are skipped. The app sends the time it was opened. Machine status changes are logged here too, not every Proxmox poll. The `httpx` logger is kept at WARNING so polling does not flood the log. Read from `data/logs/backend.log`, a rotating JSON-lines file (5 MB per file, 3 kept).
 
 ```json
 [
@@ -246,6 +263,12 @@ A candidate becomes an action only if its setup is complete. If not, it is remov
 | `shutdown` and `reboot` on Proxmox `boxes` | `proxmox_node` |
 | `shutdown` and `reboot` on other `boxes` | `ssh` and an IP address |
 | `shutdown` and `reboot` on `pi` | nothing |
+
+Wake-on-LAN for `boxes`, in three layers:
+
+1. **Config check, always:** a valid `mac` and `broadcast_ip`. Missing values remove `start` and add a problem.
+2. **Network card check:** while the machine is online and SSH works, the backend runs `ethtool <wol_interface>` over key-based SSH and requires `Wake-on: g`. The result is cached for 10 minutes. A failure removes `start` and adds a problem. If the check cannot run (no key login, no `wol_interface`), `start` is still offered and a warning goes to Notifications. Changes and recoveries are also notified.
+3. **Result check, after every start:** the app waits `timeout_seconds` for the machine to come online, then shows `timeout_message`.
 
 Warnings (text per action, shown before confirming):
 
@@ -299,7 +322,11 @@ The suite covers:
 
 - `test_rules.py`: action, warning and problem rules per type and status.
 - `test_proxmox.py`: the Proxmox client, using a mock HTTP transport.
-- `test_api.py`: the endpoints, auth, and Proxmox-backed machines with a fake Proxmox.
+- `test_api.py`: the endpoints, auth, and Proxmox-backed machines with a fake Proxmox. Also the Pi metrics rule (`runs_backend`).
+- `test_logs_and_power.py`: the logs endpoint and its `since` filter, and power request logging.
+- `test_notifications_and_wol.py`: the notifications endpoint, the Wake-on-LAN check (problem, recovery, notify-once), the ethtool parser, and the Proxmox task watcher.
+
+The last full run passed 51 tests (one pre-existing warning).
 
 No test contacts a real Proxmox host or sends a real power action.
 
@@ -307,7 +334,9 @@ No test contacts a real Proxmox host or sends a real power action.
 
 - **Power helper on the Pi:** the helper is in this repo, but it is not installed on the Pi right now. Pi shutdown and reboot fail until it is.
 - **Pi shutdown and reboot:** not tested end to end, because a real test takes the Pi down with the backend.
-- **Wake-on-LAN network card check:** the `ethtool` check (`Wake-on: g`) over SSH is not implemented. Only the configuration check runs.
+- **Wake-on-LAN network card check:** implemented, but it only runs for a machine that has `ssh` with a key login and a `wol_interface`. The Proxmox server has no SSH right now, so the check is inactive for it.
+- **Pi `runs_backend`:** must be set to `true` in `machines.yaml` on the Pi before deploying, or the Pi shows no CPU or RAM.
+- **Notifications are in memory:** they are lost when the backend restarts.
 - **Proxmox token:** still `api-user@pve!app` with privilege separation off, to be replaced before the backend is finished.
 - **Pi CPU reading:** the first reading after start is about 0%, because psutil needs a previous sample.
 - **VM SSH details:** none are set, so VMs have no SSH button.

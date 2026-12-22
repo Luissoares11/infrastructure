@@ -167,9 +167,9 @@ Returns a list:
 
 Failed actions and checks, newest first, for the app's Notifications page. Each entry has `time`, `level` (`info`, `warning` or `error`), `machine_id` (or `null`) and `message`. The app passes `since`, like the logs. Raised by: failed power requests, failed Proxmox tasks (followed in the background for up to 3 minutes), Wake-on-LAN check results that fail, cannot run, or recover.
 
-### GET /api/logs
+### GET /api/logs?limit=200&since=...
 
-Recent backend log entries, newest first, for the app's log page. Each entry has `time`, `level`, `logger` and `message`. Power requests, accepted or failed, are logged with the machine id, and so is every machine status change. The app passes `since` (the time it was opened), so the page shows only newer entries.
+Recent backend log entries, newest first, for the app's log page (`limit` 1 to 1000, default 200). Each entry has `time`, `level`, `logger` and `message`. Power requests, accepted or failed, are logged with the machine id, and so is every machine status change. The app passes `since` (the time it was opened), so the page shows only newer entries.
 
 ### GET /api/machines/{id}
 
@@ -181,7 +181,7 @@ Body: `{ "action": "start" | "shutdown" | "reboot" }`
 
 Response: `{ "ok": true, "message": "Shutdown requested" }`
 
-For `start` on a `boxes` machine, the response also carries the wait rules:
+For `start` on a `boxes` or `vm` machine, the response also carries the wait rules. Boxes use the Wake-on-LAN timeout from `machines.yaml`; VMs get a fixed 2 minutes:
 
 ```json
 {
@@ -193,9 +193,11 @@ For `start` on a `boxes` machine, the response also carries the wait rules:
 ```
 
 Errors return the right HTTP status with `{ "ok": false, "message": "..." }`:
+- 400 action not allowed for that type or current state, or blocked by a problem (the message repeats the problem text). Also for an action name that is not start, shutdown or reboot.
+- 401 missing or wrong token
 - 404 unknown machine
-- 400 action not allowed for that type or current state, or blocked by a problem (the message repeats the problem text)
-- 502 the target (Proxmox, network) could not be reached
+- 501 Proxmox is not configured on the backend
+- 502 the target (Proxmox, network, SSH) could not be reached, or Proxmox refused the action
 
 The backend checks the rules on every request and never trusts the app's confirmation dialog.
 
@@ -213,7 +215,7 @@ Notes:
 - Android and iOS have no system terminal to open, so the SSH button is desktop only for now.
 
 ## Machine info
-Name, type, IPs, MAC address, broadcast address, description, notes and SSH user and port live in a `machines.yaml` file, plus `proxmox_node` for the Proxmox server and optional `shutdown_warning` and `reboot_warning` texts for one-offs. Status, CPU and RAM are read live and merged in.
+Name, type, IPs, MAC address, broadcast address, description, notes and SSH user and port live in a `machines.yaml` file, plus `proxmox_node` for the Proxmox server, `wol_interface` for the network card check, `runs_backend: true` on the machine the backend runs on (the Pi), and optional `shutdown_warning`, `reboot_warning` and `wol_timeout_seconds` / `wol_timeout_message` texts. Status, CPU and RAM are read live and merged in.
 
 ## Security
 - Bearer token on every request
