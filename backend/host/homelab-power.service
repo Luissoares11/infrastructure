@@ -1,0 +1,14 @@
+[Unit]
+Description=Homelab power helper (shutdown/reboot only)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/sbin/homelab-power
+RuntimeDirectory=homelab-power
+RuntimeDirectoryMode=0750
+Restart=on-failure
+User=root
+
+[Install]
+WantedBy=multi-user.target

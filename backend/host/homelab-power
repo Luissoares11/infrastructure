@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""Host-side power helper for the Raspberry Pi. Runs as root under systemd.
+
+Listens on a Unix socket and accepts exactly two requests: "shutdown" and
+"reboot". Anything else is refused. The backend container mounts the socket,
+so a compromised backend can only power the Pi off or reboot it.
+"""
+
+import grp
+import os
+import socket
+import subprocess
+
+SOCKET_PATH = "/run/homelab-power/power.sock"
+COMMANDS = {
+    "shutdown": ["systemctl", "poweroff"],
+    "reboot": ["systemctl", "reboot"],
+}
+
+
+def main() -> None:
+    try:
+        os.unlink(SOCKET_PATH)
+    except FileNotFoundError:
+        pass
+
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(SOCKET_PATH)
+    os.chown(SOCKET_PATH, 0, grp.getgrnam("docker").gr_gid)
+    os.chmod(SOCKET_PATH, 0o660)
+    server.listen(4)
+
+    while True:
+        conn, _ = server.accept()
+        with conn:
+            request = conn.recv(64).decode().strip()
+            command = COMMANDS.get(request)
+            if command is None:
+                conn.sendall(b"refused\n")
+                continue
+            conn.sendall(b"ok\n")
+            subprocess.run(command, check=False)
+
+
+if __name__ == "__main__":
+    main()

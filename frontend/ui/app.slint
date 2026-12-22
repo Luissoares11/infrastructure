@@ -1,0 +1,1330 @@
+import { ScrollView } from "std-widgets.slint";
+
+// Colours and font: pure black and neutral greys, status colour only on indicators and bars.
+global Theme {
+    out property <string> font: "JetBrains Mono";
+    out property <color> panel: #0b0b0b;
+    out property <color> line: #2a2a2a;
+    out property <color> hover: #1a1a1a;
+    out property <color> muted: #7a7a7a;
+    out property <color> text-2: #b8b8b8;
+    out property <color> bar-track: #262626;
+    out property <color> green: #3ddc84;
+    out property <color> red: #ff4d4d;
+    out property <color> grey: #808080;
+    out property <length> header-h: 60px;
+    out property <length> card-w: 340px;
+    out property <length> card-h: 340px;
+    out property <length> gap: 24px;
+}
+
+export struct MachineData {
+    id: string,
+    name: string,
+    initial: string,
+    kind: string,
+    kind-long: string,
+    status: string,
+    status-label: string,
+    status-color: color,
+    cpu-text: string,
+    cpu-fraction: float,
+    ram-text: string,
+    ram-percent-text: string,
+    ram-fraction: float,
+    empty-text: string,
+    local-ip: string,
+    tailscale-ip: string,
+    description: string,
+    notes: string,
+    can-start: bool,
+    can-shutdown: bool,
+    can-reboot: bool,
+    problems-text: string,
+    shutdown-warning: string,
+    reboot-warning: string,
+    ssh-visible: bool,
+    ssh-enabled: bool,
+    ssh-hint: string,
+    starting-text: string,
+    has-image: bool,
+    image: image,
+    has-icon: bool,
+    icon: image,
+}
+
+export struct NoteRow {
+    time: string,
+    level: string,
+    message: string,
+    color: color,
+}
+
+export struct LogRow {
+    time: string,
+    level: string,
+    message: string,
+    color: color,
+}
+
+// Placeholder line-art cube, used until real machine images are added.
+component Cube inherits Path {
+    width: 60px;
+    height: 50px;
+    commands: "M 30 0 L 60 14 L 60 38 L 30 52 L 0 38 L 0 14 Z M 0 14 L 30 28 L 60 14 M 30 28 L 30 52";
+    stroke: #c8c8c8;
+    stroke-width: 1.5px;
+    fill: transparent;
+}
+
+component Bar inherits Rectangle {
+    in property <float> value: 0;
+    height: 4px;
+    border-radius: 2px;
+    background: Theme.bar-track;
+    Rectangle {
+        x: 0;
+        width: parent.width * root.value;
+        height: parent.height;
+        border-radius: 2px;
+        background: Theme.green;
+        animate width { duration: 450ms; easing: ease-out; }
+    }
+}
+
+component Chip inherits Rectangle {
+    in property <string> label;
+    height: 18px;
+    border-width: 1px;
+    border-color: Theme.line;
+    border-radius: 4px;
+    width: chip-text.preferred-width + 12px;
+    chip-text := Text {
+        x: 6px;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        color: Theme.text-2;
+        font-family: Theme.font;
+        font-size: 10px;
+    }
+}
+
+component Pill inherits Rectangle {
+    in property <string> label;
+    in property <color> tint;
+    height: 20px;
+    border-width: 1px;
+    border-color: root.tint;
+    border-radius: 4px;
+    width: pill-text.preferred-width + 14px;
+    pill-text := Text {
+        x: 7px;
+        y: (parent.height - self.height) / 2;
+        text: root.label;
+        color: root.tint;
+        font-family: Theme.font;
+        font-size: 10px;
+    }
+}
+
+// Status dot; the header one pulses while connected.
+component Dot inherits Rectangle {
+    in property <color> tint;
+    in property <bool> pulse: false;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: root.tint;
+    opacity: root.pulse ? 0.55 + 0.45 * sin(animation-tick() / 1ms * 0.24deg) : 1.0;
+}
+
+// Spinning glyph used by the refresh controls (animation-tick drives the angle).
+component Spinner inherits Rectangle {
+    in property <string> text;
+    in property <bool> spinning: false;
+    in property <color> tint;
+    in property <length> size: 16px;
+    Text {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        color: root.tint;
+        font-size: root.size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        transform-rotation: root.spinning ? (animation-tick() / 1ms) * 0.45deg : 0deg;
+    }
+}
+
+// Header refresh: a slot with a pill that widens to the left while reloading and shows the result.
+component ReloadPill inherits Rectangle {
+    in property <bool> open: false;
+    in property <bool> busy: false;
+    in property <bool> ok: true;
+    callback clicked();
+    width: 118px;
+    height: 34px;
+    Rectangle {
+        x: parent.width - self.width;
+        y: 0;
+        width: root.open ? 118px : 34px;
+        height: 34px;
+        border-width: 1px;
+        border-radius: 6px;
+        border-color: ta.has-hover ? #5a5a5a : Theme.line;
+        background: ta.has-hover ? Theme.hover : transparent;
+        clip: true;
+        animate width { duration: 220ms; easing: ease-in-out; }
+        animate background, border-color { duration: 150ms; }
+        Spinner {
+            x: 0;
+            y: 0;
+            width: 34px;
+            height: 34px;
+            // Collapsed (or reloading): the arrow. Open after a reload: a check, or "!" when offline.
+            text: root.busy || (!root.open && root.ok) ? "↻" : (root.ok ? "✓" : "!");
+            spinning: root.busy;
+            tint: root.ok ? #e0e0e0 : Theme.red;
+        }
+        Text {
+            x: 34px;
+            width: parent.width - 34px;
+            height: parent.height;
+            text: root.busy ? "Reloading" : (root.ok ? "Reloaded" : "Offline");
+            color: root.ok ? #e0e0e0 : Theme.red;
+            font-family: Theme.font;
+            font-size: 11px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            opacity: root.open ? 1 : 0;
+            animate opacity { duration: 150ms; }
+        }
+        ta := TouchArea {
+            clicked => { root.clicked(); }
+        }
+    }
+}
+
+// Red count badge, hidden when the count is 0.
+component Badge inherits Rectangle {
+    in property <int> count;
+    width: 18px;
+    height: 18px;
+    border-radius: 9px;
+    background: Theme.red;
+    visible: root.count > 0;
+    Text {
+        text: root.count > 9 ? "9+" : "\{root.count}";
+        color: #000000;
+        font-family: Theme.font;
+        font-size: 9px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+
+// Square icon button, drawn with a glyph. Vertically centred in its own box.
+component IconBtn inherits Rectangle {
+    in property <string> glyph;
+    in property <bool> spinning: false;
+    in property <bool> active: true;
+    in property <length> box-size: 34px;
+    callback clicked();
+    width: root.box-size;
+    height: root.box-size;
+    border-width: 1px;
+    border-radius: 6px;
+    border-color: ta.has-hover && root.active ? #5a5a5a : Theme.line;
+    background: ta.pressed && root.active ? #262626 : (ta.has-hover && root.active ? Theme.hover : transparent);
+    animate background, border-color { duration: 150ms; }
+    Spinner {
+        text: root.glyph;
+        spinning: root.spinning;
+        tint: root.active ? #e0e0e0 : #4a4a4a;
+    }
+    ta := TouchArea {
+        enabled: root.active;
+        clicked => { root.clicked(); }
+    }
+}
+
+component TextBtn inherits Rectangle {
+    in property <string> label;
+    in property <bool> active: true;
+    callback clicked();
+    min-height: 36px;
+    border-width: 1px;
+    border-radius: 6px;
+    border-color: root.active ? (ta.has-hover ? #ffffff : Theme.text-2) : Theme.line;
+    background: ta.pressed && root.active ? #262626 : (ta.has-hover && root.active ? Theme.hover : transparent);
+    animate background, border-color { duration: 150ms; }
+    Text {
+        text: root.label;
+        color: root.active ? #ffffff : #555555;
+        font-family: Theme.font;
+        font-size: 12px;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        enabled: root.active;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Panel inherits Rectangle {
+    background: Theme.panel;
+    border-color: Theme.line;
+    border-width: 1px;
+    border-radius: 8px;
+}
+
+component MachineCard inherits Rectangle {
+    in property <MachineData> m;
+    callback opened();
+    width: Theme.card-w;
+    height: Theme.card-h;
+    background: ta.pressed ? #141414 : Theme.panel;
+    border-width: 1px;
+    border-radius: 8px;
+    border-color: ta.has-hover ? #ffffff : Theme.line;
+    animate background, border-color { duration: 150ms; }
+    animate x, y { duration: 300ms; easing: ease-out; }
+
+    VerticalLayout {
+        Rectangle {
+            height: 190px;
+            clip: true;
+            if !root.m.has-image : Cube {
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.m.has-image : Image {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 1px;
+                source: root.m.image;
+                image-fit: cover;
+            }
+        }
+        Rectangle { height: 1px; background: Theme.line; }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            alignment: start;
+            Text {
+                text: root.m.name;
+                color: #ffffff;
+                font-family: Theme.font;
+                font-size: 14px;
+                font-weight: 700;
+                overflow: elide;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                Rectangle {
+                    width: 8px;
+                    Dot { x: 0; y: (parent.height - self.height) / 2; tint: root.m.status-color; }
+                }
+                Text {
+                    text: root.m.status-label;
+                    color: root.m.status-color;
+                    font-family: Theme.font;
+                    font-size: 11px;
+                }
+                Chip { label: root.m.kind; }
+            }
+            if root.m.empty-text != "" : Text {
+                text: root.m.empty-text;
+                color: Theme.muted;
+                font-family: Theme.font;
+                font-size: 12px;
+                vertical-alignment: center;
+                vertical-stretch: 1;
+            }
+            if root.m.empty-text == "" : HorizontalLayout {
+                Text { text: "CPU"; color: Theme.muted; font-family: Theme.font; font-size: 11px; horizontal-stretch: 1; }
+                Text { text: root.m.cpu-text; color: Theme.text-2; font-family: Theme.font; font-size: 11px; }
+            }
+            if root.m.empty-text == "" : Bar { value: root.m.cpu-fraction; }
+            if root.m.empty-text == "" : HorizontalLayout {
+                Text { text: "RAM"; color: Theme.muted; font-family: Theme.font; font-size: 11px; horizontal-stretch: 1; }
+                Text { text: root.m.ram-text; color: Theme.text-2; font-family: Theme.font; font-size: 11px; }
+            }
+            if root.m.empty-text == "" : Bar { value: root.m.ram-fraction; }
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { root.opened(); }
+    }
+}
+
+component DetailView inherits VerticalLayout {
+    in property <MachineData> m;
+    callback request(string, string, string);
+    callback copy(string);
+    callback ssh(string);
+    spacing: 16px;
+    padding: 24px;
+    alignment: start;
+
+    // Title row: name and status on the left, power and SSH buttons on the far right
+    HorizontalLayout {
+        spacing: 12px;
+        Text {
+            text: root.m.name;
+            color: #ffffff;
+            font-family: Theme.font;
+            font-size: 24px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: pill.width;
+            pill := Pill { y: (parent.height - self.height) / 2; label: root.m.status-label; tint: root.m.status-color; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.m.can-start : TextBtn { label: "START"; width: 110px; clicked => { root.request(root.m.id, "start", ""); } }
+        if root.m.can-shutdown : TextBtn {
+            label: "SHUTDOWN";
+            width: 120px;
+            clicked => {
+                root.request(root.m.id, "shutdown",
+                    root.m.shutdown-warning != "" ? root.m.shutdown-warning : "Shut down " + root.m.name + "?");
+            }
+        }
+        if root.m.can-reboot : TextBtn {
+            label: "REBOOT";
+            width: 110px;
+            clicked => {
+                root.request(root.m.id, "reboot",
+                    root.m.reboot-warning != "" ? root.m.reboot-warning : "Reboot " + root.m.name + "?");
+            }
+        }
+        if root.m.ssh-visible : TextBtn {
+            label: "SSH";
+            width: 90px;
+            active: root.m.ssh-enabled;
+            clicked => { root.ssh(root.m.id); }
+        }
+    }
+    Text {
+        text: root.m.description + "  •  " + root.m.kind-long;
+        color: Theme.muted;
+        font-family: Theme.font;
+        font-size: 12px;
+    }
+    if root.m.starting-text != "" : Text {
+        text: root.m.starting-text;
+        color: Theme.text-2;
+        font-family: Theme.font;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+
+    // Body: picture on the left, stats and details on the right
+    HorizontalLayout {
+        spacing: 16px;
+        vertical-stretch: 1;
+        Panel {
+            width: 380px;
+            height: 380px;
+            clip: true;
+            if !root.m.has-image : Cube {
+                width: 160px;
+                height: 136px;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
+            if root.m.has-image : Image {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: parent.height - 2px;
+                source: root.m.image;
+                image-fit: contain;
+            }
+        }
+        VerticalLayout {
+            spacing: 16px;
+            horizontal-stretch: 1;
+            HorizontalLayout {
+                spacing: 16px;
+                height: 120px;
+                Panel {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 8px;
+                        Text { text: "CPU Usage"; color: Theme.muted; font-family: Theme.font; font-size: 11px; }
+                        Text { text: root.m.cpu-text; color: #ffffff; font-family: Theme.font; font-size: 20px; }
+                        Bar { value: root.m.cpu-fraction; }
+                    }
+                }
+                Panel {
+                    horizontal-stretch: 1;
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 8px;
+                        HorizontalLayout {
+                            Text { text: "RAM Usage"; color: Theme.muted; font-family: Theme.font; font-size: 11px; horizontal-stretch: 1; }
+                            Text { text: root.m.ram-percent-text; color: Theme.muted; font-family: Theme.font; font-size: 11px; }
+                        }
+                        Text { text: root.m.ram-text; color: #ffffff; font-family: Theme.font; font-size: 20px; }
+                        Bar { value: root.m.ram-fraction; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 16px;
+                height: 84px;
+                Panel {
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            alignment: center;
+                            Text { text: "Local IP"; color: Theme.muted; font-family: Theme.font; font-size: 11px; }
+                            Text { text: root.m.local-ip; color: #ffffff; font-family: Theme.font; font-size: 15px; }
+                        }
+                        Rectangle {
+                            width: 34px;
+                            IconBtn {
+                                y: (parent.height - self.height) / 2;
+                                glyph: "⧉";
+                                active: root.m.local-ip != "—";
+                                clicked => { root.copy(root.m.local-ip); }
+                            }
+                        }
+                    }
+                }
+                Panel {
+                    horizontal-stretch: 1;
+                    HorizontalLayout {
+                        padding: 16px;
+                        spacing: 12px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            alignment: center;
+                            Text { text: "Tailscale IP"; color: Theme.muted; font-family: Theme.font; font-size: 11px; }
+                            Text { text: root.m.tailscale-ip; color: #ffffff; font-family: Theme.font; font-size: 15px; }
+                        }
+                        Rectangle {
+                            width: 34px;
+                            IconBtn {
+                                y: (parent.height - self.height) / 2;
+                                glyph: "⧉";
+                                active: root.m.tailscale-ip != "—";
+                                clicked => { root.copy(root.m.tailscale-ip); }
+                            }
+                        }
+                    }
+                }
+            }
+            Panel {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 8px;
+                    alignment: start;
+                    Text { text: "Notes"; color: Theme.muted; font-family: Theme.font; font-size: 11px; }
+                    Text { text: root.m.notes; color: Theme.text-2; font-family: Theme.font; font-size: 12px; wrap: word-wrap; }
+                }
+            }
+        }
+    }
+
+    if root.m.problems-text != "" : Text {
+        text: root.m.problems-text;
+        color: Theme.muted;
+        font-family: Theme.font;
+        font-size: 12px;
+        wrap: word-wrap;
+    }
+    if root.m.ssh-visible && !root.m.ssh-enabled && root.m.ssh-hint != "" : Text {
+        text: root.m.ssh-hint;
+        color: Theme.muted;
+        font-family: Theme.font;
+        font-size: 11px;
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "INFRASTRUCTURE";
+    background: #000000;
+    preferred-width: 1280px;
+    preferred-height: 820px;
+    min-width: 900px;
+    min-height: 720px;
+
+    in property <[MachineData]> machines;
+    in property <[LogRow]> logs;
+    in-out property <int> page: 0; // 0 all machines, 1 detail, 2 settings, 3 logs
+    in-out property <int> selected: -1;
+    in property <string> connection-text: "Connecting...";
+    in property <bool> connected: false;
+    in property <string> status-text: "";
+    in-out property <string> backend-url: "";
+    in-out property <string> token: "";
+    in property <string> app-version: "0.1.0";
+    in-out property <bool> sidebar-expanded: false;
+    in-out property <string> confirm-id: "";
+    in-out property <string> confirm-action: "";
+    in-out property <string> confirm-body: "";
+    in property <[NoteRow]> notes;
+    in property <int> notify-count: 0;
+    in-out property <int> notify-seen: 0;
+
+    // Grid maths for the start page: cards keep their size, rows are spread over the page.
+    property <float> max-cols: max(1, floor((root.width - 48px + Theme.gap) / (Theme.card-w + Theme.gap)));
+    property <float> grid-rows: max(2, ceil(root.machines.length / root.max-cols));
+    property <float> grid-cols: max(1, ceil(root.machines.length / root.grid-rows));
+
+    in-out property <bool> refreshing: false;
+    in-out property <bool> flash: false;  // true for a moment after a manual refresh ends
+    changed refreshing => {
+        if !root.refreshing {
+            root.flash = true;
+        }
+    }
+    Timer {
+        interval: 1.5s;
+        running: root.flash;
+        triggered => { root.flash = false; }
+    }
+    callback refresh();
+    callback power(string, string);
+    callback ssh(string);
+    callback copy(string);
+    callback save-settings(string, string);
+    callback open-logs();
+
+    function ask(id: string, action: string, body: string) {
+        if action == "start" {
+            root.power(id, action);
+        } else {
+            root.confirm-id = id;
+            root.confirm-action = action;
+            root.confirm-body = body;
+        }
+    }
+
+    property <length> side-w: root.sidebar-expanded ? 280px : 76px;
+
+    HorizontalLayout {
+        // Sidebar: shown on every page except the start grid
+        if root.page != 0 : Rectangle {
+            width: root.side-w;
+            background: Theme.panel;
+            animate width { duration: 220ms; easing: ease-in-out; }
+
+            // Top row, same 60px height as the main header
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: Theme.header-h;
+                Rectangle {
+                    x: 17px;
+                    y: (parent.height - self.height) / 2;
+                    width: 42px;
+                    height: 42px;
+                    border-width: 1px;
+                    border-radius: 8px;
+                    border-color: top-ta.has-hover ? #5a5a5a : Theme.line;
+                    background: top-ta.has-hover ? Theme.hover : transparent;
+                    animate background, border-color { duration: 150ms; }
+                    Cube { width: 26px; height: 22px; x: 8px; y: 10px; }
+                    top-ta := TouchArea {
+                        clicked => {
+                            if root.sidebar-expanded {
+                                root.page = 0;
+                                root.selected = -1;
+                            } else {
+                                root.sidebar-expanded = true;
+                            }
+                        }
+                    }
+                }
+                Text { opacity: root.sidebar-expanded ? 1 : 0; animate opacity { duration: 160ms; }
+                    x: 74px;
+                    height: parent.height;
+                    text: "INFRASTRUCTURE";
+                    color: #ffffff;
+                    font-family: Theme.font;
+                    font-size: 13px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                }
+                if root.sidebar-expanded : IconBtn {
+                    x: parent.width - 47px;
+                    y: (parent.height - self.height) / 2;
+                    box-size: 30px;
+                    glyph: "‹";
+                    clicked => { root.sidebar-expanded = false; }
+                }
+                if top-ta.has-hover && !root.sidebar-expanded : Rectangle {
+                    x: 66px;
+                    y: (parent.height - self.height) / 2;
+                    height: 26px;
+                    width: tip-text.preferred-width + 16px;
+                    background: #141414;
+                    border-color: Theme.line;
+                    border-width: 1px;
+                    border-radius: 4px;
+                    tip-text := Text {
+                        x: 8px;
+                        height: parent.height;
+                        text: "Expand ›";
+                        color: #ffffff;
+                        font-family: Theme.font;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+                if top-ta.has-hover && root.sidebar-expanded : Rectangle {
+                    x: 66px;
+                    y: (parent.height - self.height) / 2;
+                    height: 26px;
+                    width: back-text.preferred-width + 16px;
+                    background: #141414;
+                    border-color: Theme.line;
+                    border-width: 1px;
+                    border-radius: 4px;
+                    back-text := Text {
+                        x: 8px;
+                        height: parent.height;
+                        text: "← Back to Main Page";
+                        color: #ffffff;
+                        font-family: Theme.font;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            Rectangle { x: 0; y: Theme.header-h; width: parent.width; height: 1px; background: Theme.line; }
+
+            // Machines: picture icon (initial letter if no picture), 42px, same column as the nav below
+            Rectangle {
+                x: 0;
+                y: Theme.header-h + 12px;
+                width: parent.width;
+                height: root.machines.length * 56px;
+                for m[i] in root.machines : Rectangle {
+                    x: 10px;
+                    y: i * 56px;
+                    width: parent.width - 20px;
+                    height: 52px;
+                    border-radius: 6px;
+                    background: root.page == 1 && root.selected == i ? Theme.hover : (row-ta.has-hover ? #111111 : transparent);
+                    animate background { duration: 150ms; }
+                    Rectangle {
+                        x: 0;
+                        y: (parent.height - self.height) / 2;
+                        width: 3px;
+                        height: 26px;
+                        border-radius: 2px;
+                        background: root.page == 1 && root.selected == i ? #ffffff : transparent;
+                        animate background { duration: 150ms; }
+                    }
+                    Rectangle {
+                        x: 7px;
+                        y: (parent.height - self.height) / 2;
+                        width: 42px;
+                        height: 42px;
+                        border-width: 1px;
+                        border-radius: 6px;
+                        border-color: m.status-color;
+                        clip: true;
+                        if m.has-icon : Image {
+                            x: 1px;
+                            y: 1px;
+                            width: parent.width - 2px;
+                            height: parent.height - 2px;
+                            source: m.icon;
+                            image-fit: cover;
+                        }
+                        if !m.has-icon && m.has-image : Image {
+                            x: 1px;
+                            y: 1px;
+                            width: parent.width - 2px;
+                            height: parent.height - 2px;
+                            source: m.image;
+                            image-fit: cover;
+                        }
+                        if !m.has-icon && !m.has-image : Text {
+                            text: m.initial;
+                            color: #ffffff;
+                            font-family: Theme.font;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                    Text { opacity: root.sidebar-expanded ? 1 : 0; animate opacity { duration: 160ms; }
+                        x: 61px;
+                        width: parent.width - 61px - 90px;
+                        height: parent.height;
+                        text: m.name;
+                        color: #ffffff;
+                        font-family: Theme.font;
+                        font-size: 12px;
+                        overflow: elide;
+                        vertical-alignment: center;
+                    }
+                    Chip { opacity: root.sidebar-expanded ? 1 : 0; animate opacity { duration: 160ms; }
+                        x: parent.width - 80px;
+                        y: (parent.height - self.height) / 2;
+                        label: m.kind;
+                    }
+                    Dot { opacity: root.sidebar-expanded ? 1 : 0; animate opacity { duration: 160ms; }
+                        x: parent.width - 22px;
+                        y: (parent.height - self.height) / 2;
+                        tint: m.status-color;
+                    }
+                    row-ta := TouchArea {
+                        clicked => {
+                            root.selected = i;
+                            root.page = 1;
+                        }
+                    }
+                }
+            }
+
+            // Bottom: divider, then the same 42px icon column as the machines
+            Rectangle { x: 0; y: parent.height - 272px; width: parent.width; height: 1px; background: Theme.line; }
+            Rectangle {
+                x: 10px;
+                y: parent.height - 260px;
+                width: parent.width - 20px;
+                height: 52px;
+                border-radius: 6px;
+                background: refresh-ta.has-hover ? #111111 : transparent;
+                Rectangle {
+                    x: 7px;
+                    y: (parent.height - self.height) / 2;
+                    width: 42px;
+                    height: 42px;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    border-color: refresh-ta.has-hover ? #5a5a5a : Theme.line;
+                    Spinner { text: "↻"; spinning: root.refreshing; tint: #e0e0e0; }
+                }
+                Text { opacity: root.sidebar-expanded ? 1 : 0; animate opacity { duration: 160ms; }
+                    x: 61px;
+                    height: parent.height;
+                    text: "Refresh";
+                    color: #e0e0e0;
+                    font-family: Theme.font;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                refresh-ta := TouchArea { clicked => { root.refreshing = true; root.refresh(); } }
+            }
+            Rectangle {
+                x: 10px;
+                y: parent.height - 204px;
+                width: parent.width - 20px;
+                height: 52px;
+                border-radius: 6px;
+                background: root.page == 4 ? Theme.hover : (notify-ta.has-hover ? #111111 : transparent);
+                Rectangle {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    width: 3px;
+                    height: 26px;
+                    border-radius: 2px;
+                    background: root.page == 4 ? #ffffff : transparent;
+                }
+                Rectangle {
+                    x: 7px;
+                    y: (parent.height - self.height) / 2;
+                    width: 42px;
+                    height: 42px;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    border-color: root.page == 4 ? #ffffff : Theme.line;
+                    Text { text: "!"; color: #e0e0e0; font-size: 16px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Badge { x: 36px; y: 2px; count: root.notify-count - root.notify-seen; }
+                Text { opacity: root.sidebar-expanded ? 1 : 0; animate opacity { duration: 160ms; }
+                    x: 61px;
+                    height: parent.height;
+                    text: "Notifications";
+                    color: #e0e0e0;
+                    font-family: Theme.font;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                notify-ta := TouchArea {
+                    clicked => {
+                        root.page = 4;
+                        root.notify-seen = root.notify-count;
+                    }
+                }
+            }
+            Rectangle {
+                x: 10px;
+                y: parent.height - 148px;
+                width: parent.width - 20px;
+                height: 52px;
+                border-radius: 6px;
+                background: root.page == 3 ? Theme.hover : (logs-ta.has-hover ? #111111 : transparent);
+                Rectangle {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    width: 3px;
+                    height: 26px;
+                    border-radius: 2px;
+                    background: root.page == 3 ? #ffffff : transparent;
+                }
+                Rectangle {
+                    x: 7px;
+                    y: (parent.height - self.height) / 2;
+                    width: 42px;
+                    height: 42px;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    border-color: root.page == 3 ? #ffffff : Theme.line;
+                    Text { text: "≡"; color: #e0e0e0; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Text { opacity: root.sidebar-expanded ? 1 : 0; animate opacity { duration: 160ms; }
+                    x: 61px;
+                    height: parent.height;
+                    text: "Logs";
+                    color: #e0e0e0;
+                    font-family: Theme.font;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                logs-ta := TouchArea {
+                    clicked => {
+                        root.page = 3;
+                        root.open-logs();
+                    }
+                }
+            }
+            Rectangle {
+                x: 10px;
+                y: parent.height - 92px;
+                width: parent.width - 20px;
+                height: 52px;
+                border-radius: 6px;
+                background: root.page == 2 ? Theme.hover : (settings-ta.has-hover ? #111111 : transparent);
+                Rectangle {
+                    x: 0;
+                    y: (parent.height - self.height) / 2;
+                    width: 3px;
+                    height: 26px;
+                    border-radius: 2px;
+                    background: root.page == 2 ? #ffffff : transparent;
+                }
+                Rectangle {
+                    x: 7px;
+                    y: (parent.height - self.height) / 2;
+                    width: 42px;
+                    height: 42px;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    border-color: root.page == 2 ? #ffffff : Theme.line;
+                    Text { text: "⚙"; color: #e0e0e0; font-size: 16px; horizontal-alignment: center; vertical-alignment: center; }
+                }
+                Text { opacity: root.sidebar-expanded ? 1 : 0; animate opacity { duration: 160ms; }
+                    x: 61px;
+                    height: parent.height;
+                    text: "Settings";
+                    color: #e0e0e0;
+                    font-family: Theme.font;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                }
+                settings-ta := TouchArea {
+                    clicked => { root.page = 2; }
+                }
+            }
+            Text {
+                x: root.sidebar-expanded ? 17px : 0;
+                y: parent.height - 30px;
+                width: root.sidebar-expanded ? parent.width - 34px : parent.width;
+                text: "v" + root.app-version;
+                color: Theme.muted;
+                font-family: Theme.font;
+                font-size: 10px;
+                horizontal-alignment: root.sidebar-expanded ? left : center;
+            }
+        }
+
+        // Main column: header only on the start page
+        VerticalLayout {
+            horizontal-stretch: 1;
+
+            if root.page == 0 : Rectangle {
+                height: Theme.header-h;
+                background: #000000;
+                Rectangle { y: parent.height - 1px; height: 1px; background: Theme.line; }
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    spacing: 12px;
+                    Rectangle {
+                        width: 36px;
+                        Rectangle {
+                            x: 0;
+                            y: (parent.height - self.height) / 2;
+                            width: 36px;
+                            height: 36px;
+                            border-radius: 6px;
+                            border-width: 1px;
+                            border-color: Theme.line;
+                            Cube { width: 22px; height: 18px; x: 7px; y: 9px; }
+                        }
+                    }
+                    Text {
+                        text: "INFRASTRUCTURE";
+                        color: #ffffff;
+                        font-family: Theme.font;
+                        font-size: 15px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: 8px;
+                        Dot {
+                            x: 0;
+                            y: (parent.height - self.height) / 2;
+                            tint: root.connected ? Theme.green : Theme.red;
+                            pulse: root.connected;
+                        }
+                    }
+                    Text {
+                        text: root.connection-text;
+                        color: Theme.muted;
+                        font-family: Theme.font;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Rectangle {
+                        width: 118px;
+                        ReloadPill {
+                            y: (parent.height - self.height) / 2;
+                            open: root.refreshing || root.flash;
+                            busy: root.refreshing;
+                            ok: root.connected;
+                            clicked => { root.refreshing = true; root.refresh(); }
+                        }
+                    }
+                    Rectangle { width: 34px; IconBtn { y: (parent.height - self.height) / 2; glyph: "≡"; clicked => { root.page = 3; root.open-logs(); } } }
+                    Rectangle {
+                        width: 34px;
+                        IconBtn {
+                            y: (parent.height - self.height) / 2;
+                            glyph: "!";
+                            clicked => {
+                                root.page = 4;
+                                root.notify-seen = root.notify-count;
+                            }
+                        }
+                        Badge { x: 22px; y: 6px; count: root.notify-count - root.notify-seen; }
+                    }
+                    Rectangle { width: 34px; IconBtn { y: (parent.height - self.height) / 2; glyph: "⚙"; clicked => { root.page = 2; } } }
+                }
+            }
+
+            // All machines: the grid fills the page, cards keep their size
+            if root.page == 0 : grid := Rectangle {
+                vertical-stretch: 1;
+                property <length> vgap: max(24px, (self.height - root.grid-rows * Theme.card-h) / (root.grid-rows + 1));
+                property <length> left: (self.width - root.grid-cols * Theme.card-w - (root.grid-cols - 1) * Theme.gap) / 2;
+                for m[i] in root.machines : MachineCard {
+                    x: grid.left + mod(i, root.grid-cols) * (Theme.card-w + Theme.gap);
+                    y: grid.vgap + floor(i / root.grid-cols) * (Theme.card-h + grid.vgap);
+                    m: m;
+                    opened => {
+                        root.selected = i;
+                        root.page = 1;
+                    }
+                }
+            }
+
+            // Detail
+            if root.page == 1 && root.selected >= 0 && root.selected < root.machines.length : ScrollView {
+                vertical-stretch: 1;
+                horizontal-stretch: 1;
+                content-width: self.width;
+                content-height: detail.preferred-height;
+                detail := DetailView {
+                    width: parent.width;
+                    height: self.preferred-height;
+                    m: root.machines[root.selected];
+                    request(id, action, body) => { root.ask(id, action, body); }
+                    copy(text) => { root.copy(text); }
+                    ssh(id) => { root.ssh(id); }
+                }
+            }
+
+            // Settings
+            if root.page == 2 : ScrollView {
+                vertical-stretch: 1;
+                horizontal-stretch: 1;
+                content-width: self.width;
+                content-height: settings.preferred-height;
+                settings := VerticalLayout {
+                padding: 24px;
+                spacing: 14px;
+                alignment: start;
+                Text { text: "SETTINGS"; color: #ffffff; font-family: Theme.font; font-size: 18px; font-weight: 700; }
+                Text { text: "Backend URL"; color: Theme.muted; font-family: Theme.font; font-size: 11px; }
+                Rectangle {
+                    width: 420px;
+                    height: 36px;
+                    border-color: Theme.line;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    background: Theme.panel;
+                    url-input := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        font-family: Theme.font;
+                        font-size: 13px;
+                        color: #ffffff;
+                        text <=> root.backend-url;
+                    }
+                }
+                Text { text: "Token"; color: Theme.muted; font-family: Theme.font; font-size: 11px; }
+                Rectangle {
+                    width: 420px;
+                    height: 36px;
+                    border-color: Theme.line;
+                    border-width: 1px;
+                    border-radius: 6px;
+                    background: Theme.panel;
+                    token-input := TextInput {
+                        x: 10px;
+                        width: parent.width - 20px;
+                        height: parent.height;
+                        vertical-alignment: center;
+                        font-family: Theme.font;
+                        font-size: 13px;
+                        color: #ffffff;
+                        input-type: password;
+                        text <=> root.token;
+                    }
+                }
+                TextBtn {
+                    label: "SAVE";
+                    width: 140px;
+                    clicked => { root.save-settings(root.backend-url, root.token); }
+                }
+            }
+            }
+
+            if root.status-text != "" : HorizontalLayout {
+                padding-left: 24px;
+                padding-bottom: 12px;
+                Text {
+                    text: root.status-text;
+                    color: Theme.muted;
+                    font-family: Theme.font;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    // Notifications page: right of the sidebar. Only notices raised since the app opened.
+    if root.page == 4 : notes-page := Rectangle {
+        x: root.side-w;
+        y: 0;
+        width: root.width - root.side-w;
+        height: root.height;
+        background: #000000;
+        animate x { duration: 220ms; easing: ease-in-out; }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            alignment: start;
+            Text { text: "NOTIFICATIONS"; color: #ffffff; font-family: Theme.font; font-size: 18px; font-weight: 700; }
+            Text {
+                text: "Failed actions and checks since the app opened.";
+                color: Theme.muted;
+                font-family: Theme.font;
+                font-size: 11px;
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            if root.notes.length == 0 : Text {
+                text: "Nothing to report since the app opened.";
+                color: Theme.muted;
+                font-family: Theme.font;
+                font-size: 12px;
+            }
+            ScrollView {
+                height: notes-page.height - 150px;
+                content-width: self.width;
+                content-height: notes-list.preferred-height;
+                notes-list := VerticalLayout {
+                    spacing: 0px;
+                    alignment: start;
+                    for note[i] in root.notes : HorizontalLayout {
+                        spacing: 12px;
+                        padding-top: 9px;
+                        padding-bottom: 9px;
+                        Text {
+                            width: 70px;
+                            text: note.time;
+                            color: Theme.muted;
+                            font-family: Theme.font;
+                            font-size: 11px;
+                        }
+                        Text {
+                            width: 70px;
+                            text: note.level;
+                            color: note.color;
+                            font-family: Theme.font;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: note.message;
+                            color: Theme.text-2;
+                            font-family: Theme.font;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Logs page: right of the sidebar. Only entries written since the app opened.
+    if root.page == 3 : Rectangle {
+        x: root.side-w;
+        y: 0;
+        width: root.width - root.side-w;
+        height: root.height;
+        background: #000000;
+        animate x { duration: 220ms; easing: ease-in-out; }
+        VerticalLayout {
+            padding: 24px;
+            spacing: 12px;
+            alignment: start;
+            Text { text: "LOGS"; color: #ffffff; font-family: Theme.font; font-size: 18px; font-weight: 700; }
+            HorizontalLayout {
+                spacing: 12px;
+                height: 24px;
+                Text { width: 70px; text: "TIME"; color: Theme.muted; font-family: Theme.font; font-size: 10px; vertical-alignment: center; }
+                Text { width: 60px; text: "LEVEL"; color: Theme.muted; font-family: Theme.font; font-size: 10px; vertical-alignment: center; }
+                Text { horizontal-stretch: 1; text: "MESSAGE"; color: Theme.muted; font-family: Theme.font; font-size: 10px; vertical-alignment: center; }
+            }
+            Rectangle { height: 1px; background: Theme.line; }
+            if root.logs.length == 0 : Text {
+                text: "Nothing logged since the app opened.";
+                color: Theme.muted;
+                font-family: Theme.font;
+                font-size: 12px;
+            }
+            ScrollView {
+                vertical-stretch: 1;
+                content-width: self.width;
+                content-height: logs-list.preferred-height;
+                logs-list := VerticalLayout {
+                    spacing: 0px;
+                    alignment: start;
+                    for row[i] in root.logs : HorizontalLayout {
+                        spacing: 12px;
+                        padding-top: 7px;
+                        padding-bottom: 7px;
+                        Text {
+                            width: 70px;
+                            text: row.time;
+                            color: Theme.muted;
+                            font-family: Theme.font;
+                            font-size: 11px;
+                        }
+                        Text {
+                            width: 60px;
+                            text: row.level;
+                            color: row.color;
+                            font-family: Theme.font;
+                            font-size: 11px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            horizontal-stretch: 1;
+                            text: row.message;
+                            color: Theme.text-2;
+                            font-family: Theme.font;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Confirmation for shutdown and reboot
+    if root.confirm-action != "" : Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        background: #000000cc;
+        TouchArea { }
+        Rectangle {
+            width: 480px;
+            height: 230px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.panel;
+            border-color: Theme.text-2;
+            border-width: 1px;
+            border-radius: 8px;
+            VerticalLayout {
+                padding: 20px;
+                spacing: 14px;
+                alignment: start;
+                Text {
+                    text: root.confirm-action == "shutdown" ? "CONFIRM SHUTDOWN" : "CONFIRM REBOOT";
+                    color: #ffffff;
+                    font-family: Theme.font;
+                    font-size: 14px;
+                    font-weight: 700;
+                }
+                Text {
+                    text: root.confirm-body;
+                    color: Theme.text-2;
+                    font-family: Theme.font;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                    vertical-stretch: 1;
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: end;
+                    TextBtn { label: "CANCEL"; width: 120px; clicked => { root.confirm-action = ""; } }
+                    TextBtn {
+                        label: root.confirm-action == "shutdown" ? "SHUTDOWN" : "REBOOT";
+                        width: 140px;
+                        clicked => {
+                            root.power(root.confirm-id, root.confirm-action);
+                            root.confirm-action = "";
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

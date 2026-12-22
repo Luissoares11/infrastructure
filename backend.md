@@ -66,7 +66,7 @@ Notes:
 `start` only appears when Wake-on-LAN is set up. The backend checks this in layers:
 
 1. **Config check, always:** the machine has a valid MAC address in `machines.yaml` and a broadcast address the Pi can reach. If not, `start` is removed and `problems` says what is missing.
-2. **Network card check, only while the machine is online and SSH works:** the backend runs `ethtool` and requires `Wake-on: g`. The result is remembered, so the app learns about a disabled card before the machine is ever turned off. If it fails, `start` is removed and `problems` explains it.
+2. **Network card check, only while the machine is online and SSH works:** the backend runs `ethtool <wol_interface>` over SSH and requires `Wake-on: g`. The result is remembered (rechecked every 10 minutes while online), so the app learns about a disabled card before the machine is ever turned off. If it fails, `start` is removed and `problems` explains it. If the check cannot run (no SSH login, no `wol_interface`), `start` is not blocked; a warning goes to Notifications instead. The check uses key-based SSH (non-interactive), so a machine that only accepts a password cannot be checked.
 3. **Result check, after every start:** the backend cannot verify the card of a machine that is off, so after sending the packet the app waits `timeout_seconds` for the machine to come online. If it does not, the app shows `timeout_message`.
 
 `shutdown` and `reboot` go over SSH, except for the Proxmox server, which uses the Proxmox node API. If SSH is the method and the machine has no `ssh` set, they are removed and `problems` says so.
@@ -158,7 +158,18 @@ Returns a list:
 - `warnings`: text to show in the confirmation dialog, keyed by action. If an action has a warning, the app must show it before sending the request.
 - `problems`: actions the type normally allows but that cannot work because of setup, each with a message for the user. The app shows these instead of hiding the problem.
 - `ssh`: `null` if the machine has no SSH access. Otherwise the user and port the app needs to build the SSH button. Never contains passwords or keys.
+- `ssh_hint`: `null`, or text to show on a greyed-out SSH button when `ssh` is `null`, for example "Use the TrueNAS web UI instead." (Proxmox and NAS use this.)
+- `wol_interface` (in `machines.yaml`, boxes with `ssh`): the network interface name for the ethtool check, for example `eno1`.
 - Only add fields. Never rename or remove them.
+- Pi CPU and RAM are only reported when the machine config has `runs_backend: true`, meaning the backend runs on that Pi. Otherwise the Pi is pinged and its numbers are `null`.
+
+### GET /api/notifications
+
+Failed actions and checks, newest first, for the app's Notifications page. Each entry has `time`, `level` (`info`, `warning` or `error`), `machine_id` (or `null`) and `message`. The app passes `since`, like the logs. Raised by: failed power requests, failed Proxmox tasks (followed in the background for up to 3 minutes), Wake-on-LAN check results that fail, cannot run, or recover.
+
+### GET /api/logs
+
+Recent backend log entries, newest first, for the app's log page. Each entry has `time`, `level`, `logger` and `message`. Power requests, accepted or failed, are logged with the machine id, and so is every machine status change. The app passes `since` (the time it was opened), so the page shows only newer entries.
 
 ### GET /api/machines/{id}
 
@@ -193,8 +204,8 @@ The backend never opens SSH connections for the app. It only provides the detail
 
 1. The machine has `ssh` set, so the app shows an SSH button on its card and detail page.
 2. On click, the app builds the command from the machine data: `ssh <user>@<address> -p <port>`. The address is `tailscale_ip` if set, otherwise `local_ip`.
-3. The app opens the computer's terminal running that command. The terminal is already connected, and the user is only asked for something if the key needs a passphrase.
-4. The SSH keys live on the user's computer. The backend never sees or stores them.
+3. The app opens the computer's terminal running that command. The terminal asks for the machine's SSH password, which the user types in. The app and backend never see or store it.
+4. No SSH password or key is stored by the backend or the app. The backend never opens SSH connections, so it never needs one.
 
 Notes:
 - The button is disabled when the machine is offline.
@@ -207,8 +218,8 @@ Name, type, IPs, MAC address, broadcast address, description, notes and SSH user
 ## Security
 - Bearer token on every request
 - Proxmox API token with a minimal custom role: audit permissions plus VM power management (and node power management for the Proxmox server). Nothing else.
-- The Pi's own shutdown and reboot run through one narrow sudo rule, not a root service
-- SSH uses keys only, no passwords stored anywhere
+- The Pi's own shutdown and reboot run through a small root helper on the Pi, not the backend. The helper accepts only `shutdown` and `reboot` over a Unix socket, and the backend container can reach nothing else on the host
+- SSH passwords are typed in the user's terminal when connecting, and are never stored by the backend or the app
 - Secrets in `.env`, never committed
 - Reachable from Tailscale and the LAN only, never exposed to the internet
 - Log every power action with time and machine

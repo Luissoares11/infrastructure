@@ -1,0 +1,15 @@
+services:
+  backend:
+    build: .
+    restart: unless-stopped
+    # Host networking: the backend reaches the LAN and Tailscale the same way the Pi does.
+    network_mode: host
+    env_file: .env
+    environment:
+      MACHINES_FILE: /app/machines.yaml
+      LOG_FILE: /app/data/logs/backend.log
+      POWER_SOCKET: /run/homelab-power/power.sock
+    volumes:
+      - ./machines.yaml:/app/machines.yaml:ro
+      - ./data:/app/data
+      - /run/homelab-power:/run/homelab-power
