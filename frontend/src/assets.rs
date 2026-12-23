@@ -9,6 +9,8 @@ pub fn thumb(id: &str) -> Option<&'static [u8]> {
         "jellyfin" => include_bytes!("../assets/machines/thumbs/jellyfin.png"),
         "edith" => include_bytes!("../assets/machines/thumbs/edith.png"),
         "minecraft" => include_bytes!("../assets/machines/thumbs/minecraft.png"),
+        "laptop" => include_bytes!("../assets/machines/thumbs/laptop.png"),
+        "gaming" => include_bytes!("../assets/machines/thumbs/gaming.png"),
         _ => return None,
     })
 }
@@ -21,6 +23,8 @@ pub fn icon(id: &str) -> Option<&'static [u8]> {
         "jellyfin" => include_bytes!("../assets/machines/icons/jellyfin.png"),
         "edith" => include_bytes!("../assets/machines/icons/edith.png"),
         "minecraft" => include_bytes!("../assets/machines/icons/minecraft.png"),
+        "laptop" => include_bytes!("../assets/machines/icons/laptop.png"),
+        "gaming" => include_bytes!("../assets/machines/icons/gaming.png"),
         _ => return None,
     })
 }

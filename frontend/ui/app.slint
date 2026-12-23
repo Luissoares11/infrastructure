@@ -1038,18 +1038,26 @@ export component AppWindow inherits Window {
                 }
             }
 
-            // All machines: the grid fills the page, cards keep their size
-            if root.page == 0 : grid := Rectangle {
+            // All machines: the grid fills the page and scrolls when the rows do not fit
+            if root.page == 0 : grid-view := ScrollView {
                 vertical-stretch: 1;
-                property <length> vgap: max(24px, (self.height - root.grid-rows * Theme.card-h) / (root.grid-rows + 1));
-                property <length> left: (self.width - root.grid-cols * Theme.card-w - (root.grid-cols - 1) * Theme.gap) / 2;
-                for m[i] in root.machines : MachineCard {
-                    x: grid.left + mod(i, root.grid-cols) * (Theme.card-w + Theme.gap);
-                    y: grid.vgap + floor(i / root.grid-cols) * (Theme.card-h + grid.vgap);
-                    m: m;
-                    opened => {
-                        root.selected = i;
-                        root.page = 1;
+                horizontal-stretch: 1;
+                content-width: self.width;
+                content-height: grid.height;
+                grid := Rectangle {
+                    width: parent.width;
+                    // Spread the rows over the visible height; use a fixed gap once they no longer fit
+                    property <length> vgap: max(24px, (grid-view.height - root.grid-rows * Theme.card-h) / (root.grid-rows + 1));
+                    height: root.grid-rows * Theme.card-h + (root.grid-rows + 1) * self.vgap;
+                    property <length> left: (self.width - root.grid-cols * Theme.card-w - (root.grid-cols - 1) * Theme.gap) / 2;
+                    for m[i] in root.machines : MachineCard {
+                        x: grid.left + mod(i, root.grid-cols) * (Theme.card-w + Theme.gap);
+                        y: grid.vgap + floor(i / root.grid-cols) * (Theme.card-h + grid.vgap);
+                        m: m;
+                        opened => {
+                            root.selected = i;
+                            root.page = 1;
+                        }
                     }
                 }
             }
