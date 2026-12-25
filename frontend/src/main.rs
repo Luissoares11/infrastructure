@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use slint::{Color, Image, ModelRc, VecModel};
+use slint::{Color, Image, Model, ModelRc, VecModel};
 use tokio::sync::mpsc;
 
 slint::include_modules!();
@@ -57,6 +57,9 @@ enum Cmd {
     Refresh,
     Power { id: String, action: String },
     Logs,
+    Containers { id: String },
+    ContainerAction { id: String, container: String, action: String },
+    ContainerLogs { id: String, container: String },
 }
 
 enum Event {
@@ -65,6 +68,10 @@ enum Event {
     Logs(Result<Vec<api::LogEntry>, String>),
     Notices(Result<Vec<api::Notice>, String>),
     Status(String),
+    /// Containers of machine `id`. Ignored when another machine is selected by now.
+    Containers { id: String, result: Result<Vec<api::Container>, String> },
+    ContainerAction(Result<String, String>),
+    ContainerLogs(Result<String, String>),
 }
 
 /// When this app was opened, as an ISO 8601 UTC timestamp. The logs page shows only newer entries.
@@ -125,6 +132,52 @@ fn main() -> Result<(), slint::PlatformError> {
         let tx = tx.clone();
         ui.on_open_logs(move || {
             let _ = tx.send(Cmd::Logs);
+        });
+    }
+    // Docker containers page: the calls run on the worker, for the machine selected in the UI.
+    {
+        let tx = tx.clone();
+        let weak = ui.as_weak();
+        ui.on_docker_open(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(id) = selected_id(&ui) {
+                ui.set_containers_message("".into());
+                ui.set_containers_error("".into());
+                ui.set_containers(ModelRc::new(VecModel::from(Vec::<ContainerRow>::new())));
+                let _ = tx.send(Cmd::Containers { id });
+            }
+        });
+    }
+    {
+        let tx = tx.clone();
+        let weak = ui.as_weak();
+        ui.on_docker_refresh(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(id) = selected_id(&ui) {
+                ui.set_containers_message("".into());
+                let _ = tx.send(Cmd::Containers { id });
+            }
+        });
+    }
+    {
+        let tx = tx.clone();
+        let weak = ui.as_weak();
+        ui.on_docker_action(move |container, action| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(id) = selected_id(&ui) {
+                ui.set_containers_message(format!("{action} requested...").into());
+                let _ = tx.send(Cmd::ContainerAction { id, container: container.to_string(), action: action.to_string() });
+            }
+        });
+    }
+    {
+        let tx = tx.clone();
+        let weak = ui.as_weak();
+        ui.on_docker_logs(move |container| {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Some(id) = selected_id(&ui) {
+                let _ = tx.send(Cmd::ContainerLogs { id, container: container.to_string() });
+            }
         });
     }
     {
@@ -245,6 +298,36 @@ fn spawn_worker(ui: slint::Weak<AppWindow>, mut rx: mpsc::UnboundedReceiver<Cmd>
                                     post(&ui, Event::Logs(c.logs(started_at()).await));
                                 }
                             }
+                            // Docker calls can take seconds when a machine is down, so they run beside the poll loop.
+                            Cmd::Containers { id } => {
+                                if let Some(c) = client.clone() {
+                                    let ui = ui.clone();
+                                    tokio::spawn(async move {
+                                        let result = c.containers(&id).await;
+                                        post(&ui, Event::Containers { id, result });
+                                    });
+                                }
+                            }
+                            Cmd::ContainerAction { id, container, action } => {
+                                if let Some(c) = client.clone() {
+                                    let ui = ui.clone();
+                                    tokio::spawn(async move {
+                                        let result = c.container_action(&id, &container, &action).await.map(|r| r.message);
+                                        post(&ui, Event::ContainerAction(result));
+                                        let list = c.containers(&id).await;
+                                        post(&ui, Event::Containers { id, result: list });
+                                    });
+                                }
+                            }
+                            Cmd::ContainerLogs { id, container } => {
+                                if let Some(c) = client.clone() {
+                                    let ui = ui.clone();
+                                    tokio::spawn(async move {
+                                        let result = c.container_logs(&id, &container).await;
+                                        post(&ui, Event::ContainerLogs(result));
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -308,6 +391,26 @@ fn handle(ui: &AppWindow, event: Event) {
         }
         Event::Notices(Err(_)) => {} // retried on the next tick; the connection line already shows outages
         Event::Status(text) => ui.set_status_text(text.into()),
+        Event::Containers { id, result } => {
+            if selected_id(ui).as_deref() != Some(id.as_str()) {
+                return; // the user has opened another machine since this request
+            }
+            match result {
+                Ok(list) => {
+                    ui.set_containers_error("".into());
+                    ui.set_containers(containers_model(&list));
+                }
+                Err(err) => {
+                    // Unreachable is shown as an error, never as "no containers".
+                    ui.set_containers(ModelRc::new(VecModel::from(Vec::<ContainerRow>::new())));
+                    ui.set_containers_error(err.into());
+                }
+            }
+        }
+        Event::ContainerAction(Ok(message)) => ui.set_containers_message(message.into()),
+        Event::ContainerAction(Err(err)) => ui.set_containers_message(format!("Failed: {err}").into()),
+        Event::ContainerLogs(Ok(text)) => ui.set_container_logs(text.into()),
+        Event::ContainerLogs(Err(err)) => ui.set_container_logs(format!("Could not read logs: {err}").into()),
     }
 }
 
@@ -465,6 +568,7 @@ fn to_row(m: &api::Machine, starting: bool, starting_text: String) -> MachineDat
         ssh_enabled,
         ssh_hint: ssh_hint.into(),
         starting_text: starting_text.into(),
+        has_docker: m.modules.iter().any(|module| module == "docker"),
     }
 }
 
@@ -505,6 +609,32 @@ fn notes_model(entries: &[api::Notice]) -> ModelRc<NoteRow> {
 
 fn amber() -> Color {
     Color::from_rgb_u8(0xe0, 0xb8, 0x4d)
+}
+
+/// The id of the machine selected in the UI, if any. UI thread only.
+fn selected_id(ui: &AppWindow) -> Option<String> {
+    let index = usize::try_from(ui.get_selected()).ok()?;
+    ui.get_machines().row_data(index).map(|m| m.id.to_string())
+}
+
+fn containers_model(list: &[api::Container]) -> ModelRc<ContainerRow> {
+    let rows: Vec<ContainerRow> = list
+        .iter()
+        .map(|c| ContainerRow {
+            id: c.id.clone().into(),
+            name: c.name.clone().into(),
+            image: c.image.clone().into(),
+            state: c.state.clone().into(),
+            running: c.running,
+            color: match c.state.as_str() {
+                "running" => green(),
+                "restarting" | "paused" => amber(),
+                "dead" => red(),
+                _ => grey(),
+            },
+        })
+        .collect();
+    ModelRc::new(VecModel::from(rows))
 }
 
 fn logs_model(entries: &[api::LogEntry]) -> ModelRc<LogRow> {

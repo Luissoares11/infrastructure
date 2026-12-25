@@ -76,12 +76,27 @@ JetBrains Mono everywhere.
 - Backend URL and token, saved to `~/.config/homelab-app/settings.json` (mode 600).
 - Scrolls when the content is taller than the window.
 
+### 7. Modules (per machine)
+- Opened with the MODULES button on the detail page. Opens inside the sidebar layout.
+- Lists the optional modules the machine has (`modules` in the machine data). Right now that is Docker containers. A machine without modules shows a short note instead.
+
+### 8. Docker containers (per machine)
+- Opened from the Docker containers row on the Modules page.
+- Lists `GET /api/machines/{id}/docker/containers`: name, image, state (green running, grey exited, amber restarting or paused, red dead), and the actions START, STOP, RESTART and LOGS. Actions are enabled only when they make sense for the state (START for stopped containers, STOP and RESTART for running ones).
+- The REFRESH button reloads the list. Actions show their result under the title (for example "Container stop requested").
+- If Docker cannot be reached, the page shows the reason in red ("Docker is unreachable: ...") instead of an empty list.
+- Requests run beside the poll loop, so a slow machine does not hold up the other machines.
+
+### 9. Container logs
+- Opened with LOGS. Shows the last 300 lines of the container log, with timestamps, and a BACK button to the container list.
+
 ### Built beyond the mockup
 - **Power buttons** on the detail page, in the same style as the cards. Only the actions listed in `actions` are shown.
 - **Confirmation dialog** for shutdown and reboot, showing the `warning` text when there is one, with an explicit confirm button.
 - **Problems:** when `problems` is not empty, the messages are shown on the detail page, so the user knows why an action is missing.
 - **SSH button** on the detail page, shown when `ssh` is not null, disabled when the machine is offline. When `ssh` is null and `ssh_hint` is set, it is shown greyed out with the hint as a tooltip.
 - **Waiting state** after a start: "Starting..." until the machine is online. For VMs and boxes, the state ends with the backend's `timeout_message` if `timeout_seconds` pass without the machine coming online (VMs: 2 minutes).
+- **Modules and Docker containers:** see screens 7 to 9.
 - **Disconnected state:** the header shows "Disconnected, data from N min ago". The last known data is kept.
 
 ## Behaviour
@@ -217,6 +232,16 @@ Failed actions and checks, newest first, for the Notifications page (the example
 ]
 ```
 
+### Docker containers module
+
+Only for machines with `modules: [docker]`. The machine data carries `modules`.
+
+- `GET /api/machines/{id}/docker/containers`: list of `{ id, name, image, state, running }`.
+- `POST /api/machines/{id}/docker/containers/{container}/{start|stop|restart}`: `{ "ok": true, "message": "..." }`.
+- `GET /api/machines/{id}/docker/containers/{container}/logs?tail=300`: `{ "logs": "..." }`.
+
+A 502 means Docker could not be reached; the app shows the message as "unreachable".
+
 ### GET /api/logs?limit=200&since=...
 
 Recent backend log entries, newest first, for the logs page (`limit` is 1 to 1000, default 200). `since` is an ISO 8601 time with a timezone. Each entry:
@@ -245,6 +270,7 @@ Notes:
 - Android and iOS have no system terminal to open, so the SSH button is desktop only for now.
 
 ## Known gaps
+- **Docker module on a real host:** tested in the app with a mock backend (the list, actions and logs screens), and the unreachable path with a real machine. The SSH login to a real Docker host is not set up yet (key and known_hosts on the backend).
 - **Windows and macOS terminal launchers:** the Windows one is written but untested. The macOS one is not done.
 - **Badge and fade checks:** the sidebar fade and unseen badges are not yet verified in every state.
 - **Settings file:** stored in plain text (mode 600), with the token in it.

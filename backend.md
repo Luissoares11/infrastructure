@@ -171,6 +171,18 @@ Failed actions and checks, newest first, for the app's Notifications page. Each 
 
 Recent backend log entries, newest first, for the app's log page (`limit` 1 to 1000, default 200). Each entry has `time`, `level`, `logger` and `message`. Power requests, accepted or failed, are logged with the machine id, and so is every machine status change. The app passes `since` (the time it was opened), so the page shows only newer entries.
 
+### Docker containers module
+
+Optional, enabled per machine with `modules: [docker]` in `machines.yaml`. The machine object carries `modules` (a list, empty when none). The backend connects to the machine's Docker daemon over SSH (`ssh://user@address:port`, Docker SDK for Python), so the Docker socket is never exposed on the network.
+
+- `GET /api/machines/{id}/docker/containers`: all containers, running and stopped. Each has `id` (12 characters), `name`, `image`, `state` (`running`, `exited`, `restarting`, ...) and `running`.
+- `POST /api/machines/{id}/docker/containers/{container}/{action}`: `action` is `start`, `stop` or `restart`. Returns `{ "ok": true, "message": "..." }`.
+- `GET /api/machines/{id}/docker/containers/{container}/logs?tail=200`: `{ "logs": "..." }`, the last lines with timestamps (`tail` 1 to 1000).
+
+Errors: 404 when the machine has no `docker` module. 502 when Docker cannot be reached (machine down, SSH refused, key rejected, Docker not answering), with the reason in `message`. The app shows this as "unreachable", never as "no containers". A failed container action also raises an error notification. Container ids must match a simple pattern (letters, digits, `_`, `.`, `-`), otherwise 400. With `docker_containers` set, containers not in the list are left out of the list and answer 404 on every container endpoint.
+
+Requirements for the SSH login: a key the backend can use without a password, and the machine's host key in the backend's `known_hosts` (unknown hosts are rejected). The SSH user must be allowed to use Docker (the `docker` group). A machine that only accepts a password cannot be used.
+
 ### GET /api/machines/{id}
 
 Same object as above, for a single machine.
@@ -215,7 +227,7 @@ Notes:
 - Android and iOS have no system terminal to open, so the SSH button is desktop only for now.
 
 ## Machine info
-Name, type, IPs, MAC address, broadcast address, description, notes and SSH user and port live in a `machines.yaml` file, plus `proxmox_node` for the Proxmox server, `wol_interface` for the network card check, `runs_backend: true` on the machine the backend runs on (the Pi), and optional `shutdown_warning`, `reboot_warning` and `wol_timeout_seconds` / `wol_timeout_message` texts. Status, CPU and RAM are read live and merged in.
+Name, type, IPs, MAC address, broadcast address, description, notes and SSH user and port live in a `machines.yaml` file, plus `proxmox_node` for the Proxmox server, `wol_interface` for the network card check, `runs_backend: true` on the machine the backend runs on (the Pi), `modules` (for example `[docker]`), `docker_containers` (container names shown and controllable, with the docker module; missing means all), and optional `shutdown_warning`, `reboot_warning` and `wol_timeout_seconds` / `wol_timeout_message` texts. Status, CPU and RAM are read live and merged in.
 
 ## Security
 - Bearer token on every request

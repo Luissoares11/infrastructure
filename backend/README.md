@@ -27,6 +27,7 @@ backend/
 │   ├── rules.py       Decides actions, warnings and problems per machine
 │   ├── proxmox.py     Proxmox VE API client (node and VM state, power actions, task status)
 │   ├── notifications.py  In-memory list of failed actions and checks, for GET /api/notifications
+│   ├── docker_module.py  Docker containers over SSH (Docker SDK): list, start/stop/restart, logs
 │   ├── wol.py         Wake-on-LAN network card check (ethtool over SSH), cached and run in the background
 │   └── system.py      Wake-on-LAN packet, SSH power and ethtool, Pi power and metrics, reachability
 ├── host/              Pi power helper (root service) and its systemd unit
@@ -86,6 +87,8 @@ machines:
     shutdown_warning: "..."            # optional one-off text, appended to the generated warning
     reboot_warning: "..."              # optional one-off text
     wol_interface: eno1                # optional; network interface for the ethtool check (boxes with ssh)
+    modules: [docker]                  # optional; docker = containers panel over SSH (see below)
+    docker_containers: [paper]         # optional, with modules: [docker]; only these containers are listed and controllable
     runs_backend: true                 # Pi only: this is the machine the backend runs on (CPU and RAM come from it)
     wol_timeout_seconds: 90            # optional, default 90
     wol_timeout_message: "..."         # optional
@@ -102,6 +105,8 @@ Fields:
 | `ssh` | SSH button, shutdown/reboot over SSH for `boxes` machines that are not Proxmox, and the ethtool check. |
 | `wol_interface` | Network interface whose Wake-on-LAN setting is checked with `ethtool` (needs `ssh`). |
 | `runs_backend` | Set on the Pi that runs the backend. Without it the Pi is only pinged and shows no CPU or RAM. |
+| `modules` | Optional panels. `docker` enables the containers endpoints for this machine. Empty or missing means none. |
+| `docker_containers` | Container names to show and control on this machine. Missing means all containers. An empty list shows none. Containers not listed get 404 from every container endpoint. Needs `modules: [docker]`. |
 
 Machine types:
 
@@ -181,6 +186,19 @@ Returns a list of machine objects, one per machine in `machines.yaml`. Every cal
 ### `GET /api/machines/{id}`
 
 The same object for one machine. Unknown id: `404`.
+
+### `GET /api/machines/{id}/docker/containers`, `.../{container}/{action}`, `.../{container}/logs`
+
+The Docker containers module, for machines with `modules: [docker]`. See the API contract in `../backend.md` for the fields. In short: list all containers, `POST` a `start`, `stop` or `restart`, and read the last `tail` lines of a container's log.
+
+The backend opens the connection with the Docker SDK over SSH (`ssh://user@address:port`), using the key the backend has. Setup on the backend host:
+
+1. `pip install "docker[ssh]"` (already in `requirements.txt`).
+2. A key the backend can use without a password, in the backend's `~/.ssh` (or the container's mounted `.ssh` folder).
+3. The machine's host key in the backend's `known_hosts` (`ssh-keyscan` or a first manual `ssh` login). Unknown hosts are rejected.
+4. The SSH user must be able to run Docker (the `docker` group).
+
+Failures return 502 with the reason (machine down, SSH refused, key rejected, Docker not answering) and an error notification for actions. The connection check is a TCP probe first, so a machine that is off fails in about 3 seconds.
 
 ### `GET /api/notifications?since=...`
 
@@ -324,9 +342,10 @@ The suite covers:
 - `test_proxmox.py`: the Proxmox client, using a mock HTTP transport.
 - `test_api.py`: the endpoints, auth, and Proxmox-backed machines with a fake Proxmox. Also the Pi metrics rule (`runs_backend`).
 - `test_logs_and_power.py`: the logs endpoint and its `since` filter, and power request logging.
+- `test_docker_module.py`: the Docker endpoints with a fake Docker client: listing, actions, logs, unreachable (502), the `modules` config, and the 404/400 cases. No real Docker host is contacted.
 - `test_notifications_and_wol.py`: the notifications endpoint, the Wake-on-LAN check (problem, recovery, notify-once), the ethtool parser, and the Proxmox task watcher.
 
-The last full run passed 51 tests (one pre-existing warning).
+The last full run passed 66 tests (one pre-existing warning).
 
 No test contacts a real Proxmox host or sends a real power action.
 
@@ -337,6 +356,8 @@ No test contacts a real Proxmox host or sends a real power action.
 - **Wake-on-LAN network card check:** implemented, but it only runs for a machine that has `ssh` with a key login and a `wol_interface`. The Proxmox server has no SSH right now, so the check is inactive for it.
 - **Pi `runs_backend`:** must be set to `true` in `machines.yaml` on the Pi before deploying, or the Pi shows no CPU or RAM.
 - **Notifications are in memory:** they are lost when the backend restarts.
+- **Docker module on real hosts:** the code is tested with a fake Docker client. It has not been run against a real Docker host yet; that needs the SSH key and `known_hosts` set up on the backend and on the machine (see above).
+- **No machine has the Docker module enabled yet:** add `modules: [docker]` to a machine in `machines.yaml`.
 - **Proxmox token:** still `api-user@pve!app` with privilege separation off, to be replaced before the backend is finished.
 - **Pi CPU reading:** the first reading after start is about 0%, because psutil needs a previous sample.
 - **VM SSH details:** none are set, so VMs have no SSH button.

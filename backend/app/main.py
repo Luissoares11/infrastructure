@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from . import system
 from .config import Machine, load_machines
+from .docker_module import CONTAINER_ACTIONS, CONTAINER_ID_RE, ContainerHidden, DockerModule, DockerUnavailable
 from .notifications import Notifications
 from .proxmox import ProxmoxAPI, ProxmoxError, ProxmoxUnavailable, Snapshot
 from .rules import View, evaluate
@@ -59,6 +60,7 @@ class Services:
     log_file: Path | None = None  # JSON-lines log that /api/logs reads
     wol: WolChecker | None = None  # Wake-on-LAN check over SSH, for boxes that set wol_interface
     notifications: Notifications = field(default_factory=Notifications)
+    docker: DockerModule = field(default_factory=DockerModule)  # Docker containers module over SSH
 
 
 class PowerRequest(BaseModel):
@@ -144,6 +146,7 @@ def serialize(m: Machine, status: str, view: View, cpu, used, total) -> dict:
         "problems": [{"action": p.action, "message": p.message} for p in view.problems],
         "ssh": {"user": m.ssh.user, "port": m.ssh.port} if m.ssh else None,
         "ssh_hint": m.ssh_hint,
+        "modules": list(m.modules),
     }
 
 
@@ -321,6 +324,52 @@ def create_app(svc: Services) -> FastAPI:
             raise
         log.info("power accepted action=%s machine=%s", action, machine.id)
         return result
+
+    def _docker_machine(machine_id: str) -> Machine:
+        machine = _get_machine(svc, machine_id)
+        if "docker" not in machine.modules:
+            raise ApiError(404, f"The Docker module is not enabled for {machine.name}.")
+        return machine
+
+    def _docker_call(machine: Machine, fn, *args):
+        """Runs a Docker call. A failure becomes a 502 and a Notification."""
+        try:
+            return fn(machine, *args)
+        except ContainerHidden as exc:
+            raise ApiError(404, str(exc)) from exc
+        except DockerUnavailable as exc:
+            raise ApiError(502, str(exc)) from exc
+
+    @router.get("/api/machines/{machine_id}/docker/containers")
+    def docker_containers(machine_id: str) -> list[dict]:
+        machine = _docker_machine(machine_id)
+        return _docker_call(machine, svc.docker.containers)
+
+    @router.post("/api/machines/{machine_id}/docker/containers/{container_id}/{action}")
+    def docker_action(machine_id: str, container_id: str, action: str) -> dict:
+        machine = _docker_machine(machine_id)
+        if action not in CONTAINER_ACTIONS:
+            raise ApiError(400, "Unknown action.")
+        if not CONTAINER_ID_RE.match(container_id):
+            raise ApiError(400, "Bad container id.")
+        log.info("docker %s requested container=%s machine=%s", action, container_id, machine.id)
+        try:
+            _docker_call(machine, lambda m: svc.docker.action(m, container_id, action))
+        except ApiError as exc:
+            log.warning("docker %s failed container=%s machine=%s: %s", action, container_id, machine.id, exc.message)
+            if exc.status == 502:  # a refused request (404) is not a failure of the machine
+                svc.notifications.add("error", f"Container {action} failed on {machine.name}: {exc.message}", machine.id)
+            raise
+        log.info("docker %s accepted container=%s machine=%s", action, container_id, machine.id)
+        return {"ok": True, "message": f"Container {action} requested"}
+
+    @router.get("/api/machines/{machine_id}/docker/containers/{container_id}/logs")
+    def docker_logs(machine_id: str, container_id: str, tail: int = 200) -> dict:
+        machine = _docker_machine(machine_id)
+        if not CONTAINER_ID_RE.match(container_id):
+            raise ApiError(400, "Bad container id.")
+        tail = max(1, min(tail, 1000))
+        return {"logs": _docker_call(machine, lambda m: svc.docker.logs(m, container_id, tail))}
 
     @router.get("/api/notifications")
     def get_notifications(since: str | None = None) -> list[dict]:

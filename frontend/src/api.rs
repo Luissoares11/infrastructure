@@ -26,6 +26,9 @@ pub struct Machine {
     pub ssh: Option<Ssh>,
     #[serde(default)]
     pub ssh_hint: Option<String>,
+    /// Optional panels enabled for this machine, e.g. "docker".
+    #[serde(default)]
+    pub modules: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -38,6 +41,25 @@ pub struct Problem {
 pub struct Ssh {
     pub user: String,
     pub port: u16,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct Container {
+    pub id: String,
+    pub name: String,
+    pub image: String,
+    pub state: String,
+    pub running: bool,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct ActionReply {
+    pub message: String,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+struct LogsReply {
+    logs: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]
@@ -121,6 +143,31 @@ impl Client {
             .await
             .map_err(|e| format!("cannot reach backend: {e}"))?;
         decode(resp).await
+    }
+
+    /// Containers of the Docker module on one machine, running and stopped.
+    pub async fn containers(&self, id: &str) -> Result<Vec<Container>, String> {
+        self.get(&format!("/api/machines/{id}/docker/containers")).await
+    }
+
+    /// start, stop or restart a container. Returns the backend's message.
+    pub async fn container_action(&self, id: &str, container: &str, action: &str) -> Result<ActionReply, String> {
+        let resp = self
+            .http
+            .post(format!("{}/api/machines/{id}/docker/containers/{container}/{action}", self.base))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .map_err(|e| format!("cannot reach backend: {e}"))?;
+        decode(resp).await
+    }
+
+    /// Last lines of a container's log, with timestamps.
+    pub async fn container_logs(&self, id: &str, container: &str) -> Result<String, String> {
+        let reply: LogsReply = self
+            .get(&format!("/api/machines/{id}/docker/containers/{container}/logs?tail=300"))
+            .await?;
+        Ok(reply.logs)
     }
 
     async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T, String> {

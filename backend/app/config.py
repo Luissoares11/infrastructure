@@ -9,6 +9,7 @@ from typing import Any
 import yaml
 
 VALID_TYPES = ("boxes", "vm", "pi")
+VALID_MODULES = ("docker",)
 
 DEFAULT_WOL_TIMEOUT_SECONDS = 90
 DEFAULT_WOL_TIMEOUT_MESSAGE = (
@@ -51,6 +52,10 @@ class Machine:
     runs_backend: bool = False
     # Network interface name for the ethtool Wake-on-LAN check over SSH, e.g. "eno1".
     wol_interface: str | None = None
+    # Optional panels for what this machine runs, e.g. ("docker",). Empty means no modules.
+    modules: tuple[str, ...] = ()
+    # Docker containers (by name) shown and controllable on this machine. None means all.
+    docker_containers: tuple[str, ...] | None = None
 
     @property
     def ssh_address(self) -> str | None:
@@ -106,6 +111,20 @@ def _parse_machine(entry: Any) -> Machine:
 
     vmid = entry.get("proxmox_vmid")
 
+    modules = tuple(str(m) for m in (entry.get("modules") or []))
+    for module in modules:
+        if module not in VALID_MODULES:
+            raise ConfigError(f"Machine '{entry['id']}' has unknown module '{module}'.")
+
+    docker_containers = None
+    if entry.get("docker_containers") is not None:
+        names = entry["docker_containers"]
+        if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+            raise ConfigError(f"Machine '{entry['id']}': docker_containers must be a list of container names.")
+        if "docker" not in modules:
+            raise ConfigError(f"Machine '{entry['id']}': docker_containers needs modules: [docker].")
+        docker_containers = tuple(names)
+
     return Machine(
         id=str(entry["id"]),
         name=str(entry["name"]),
@@ -126,4 +145,6 @@ def _parse_machine(entry: Any) -> Machine:
         wol_timeout_message=str(entry.get("wol_timeout_message", DEFAULT_WOL_TIMEOUT_MESSAGE)),
         runs_backend=bool(entry.get("runs_backend", False)),
         wol_interface=_opt_str(entry.get("wol_interface")),
+        modules=modules,
+        docker_containers=docker_containers,
     )

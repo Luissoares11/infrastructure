@@ -4,3 +4,4 @@ pyyaml>=6.0
 psutil>=5.9
 pytest>=8.0
 httpx>=0.27
+docker[ssh]>=7.0
