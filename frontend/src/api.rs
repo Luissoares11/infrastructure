@@ -57,8 +57,6 @@ pub struct Container {
 pub struct AppRelease {
     pub version: Option<String>,
     pub download_url: Option<String>,
-    #[serde(default)]
-    pub notes: String,
 }
 
 #[derive(Deserialize, Clone, Debug)]

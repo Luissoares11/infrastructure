@@ -1,4 +1,4 @@
-//! Homelab app: a native client for the FastAPI backend (see frontend.md).
+//! INFRASTRUCTURE: a native client for the FastAPI backend (see frontend.md).
 //!
 //! The UI thread renders state. A background thread (tokio) polls the backend
 //! every 4 seconds and runs power, log and settings requests. Results come back
@@ -8,6 +8,7 @@ mod api;
 mod assets;
 mod settings;
 mod terminal;
+mod update;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use tokio::sync::mpsc;
 
 slint::include_modules!();
 
+const UPDATE_EVERY: Duration = Duration::from_secs(60 * 60);
 const POLL_EVERY: Duration = Duration::from_secs(4);
 /// Shortest time the refresh spinner turns when the user presses refresh.
 const REFRESH_SPIN: Duration = Duration::from_millis(900);
@@ -66,6 +68,8 @@ enum Event {
     Machines(Result<Vec<api::Machine>, String>),
     Power { id: String, action: String, result: Result<api::PowerReply, String> },
     Logs(Result<Vec<api::LogEntry>, String>),
+    /// Newest desktop app release reported by the backend.
+    Update(Result<api::AppRelease, String>),
     Notices(Result<Vec<api::Notice>, String>),
     Status(String),
     /// Containers of machine `id`. Ignored when another machine is selected by now.
@@ -133,6 +137,15 @@ fn main() -> Result<(), slint::PlatformError> {
         let tx = tx.clone();
         ui.on_open_logs(move || {
             let _ = tx.send(Cmd::Logs);
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_open_update(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            if let Err(e) = update::open_url(&ui.get_update_url()) {
+                ui.set_status_text(e.into());
+            }
         });
     }
     // Docker containers page: the calls run on the worker, for the machine selected in the UI.
@@ -256,8 +269,15 @@ fn spawn_worker(ui: slint::Weak<AppWindow>, mut rx: mpsc::UnboundedReceiver<Cmd>
         runtime.block_on(async move {
             let mut client = initial.and_then(|s| api::Client::new(&s.backend_url, &s.token).ok());
             let mut tick = tokio::time::interval(POLL_EVERY);
+            let mut update_tick = tokio::time::interval(UPDATE_EVERY);
             loop {
                 tokio::select! {
+                    _ = update_tick.tick() => {
+                        if let Some(c) = client.clone() {
+                            let ui = ui.clone();
+                            tokio::spawn(async move { post(&ui, Event::Update(c.app_latest().await)); });
+                        }
+                    }
                     _ = tick.tick() => {
                         if let Some(c) = client.clone() {
                             post(&ui, Event::Machines(c.machines().await));
@@ -271,6 +291,8 @@ fn spawn_worker(ui: slint::Weak<AppWindow>, mut rx: mpsc::UnboundedReceiver<Cmd>
                                 Ok(c) => {
                                     client = Some(c.clone());
                                     post(&ui, Event::Machines(c.machines().await));
+                                    let ui = ui.clone();
+                                    tokio::spawn(async move { post(&ui, Event::Update(c.app_latest().await)); });
                                 }
                                 Err(e) => post(&ui, Event::Status(e)),
                             },
@@ -391,6 +413,17 @@ fn handle(ui: &AppWindow, event: Event) {
             ui.set_notes(notes_model(&list));
         }
         Event::Notices(Err(_)) => {} // retried on the next tick; the connection line already shows outages
+        Event::Update(Ok(release)) => match release.version {
+            Some(v) if update::is_newer(&v, env!("CARGO_PKG_VERSION")) => {
+                ui.set_update_text(format!("Update {v} available").into());
+                ui.set_update_url(release.download_url.unwrap_or_default().into());
+            }
+            _ => {
+                ui.set_update_text("".into());
+                ui.set_update_url("".into());
+            }
+        },
+        Event::Update(Err(_)) => {} // checked again in an hour
         Event::Status(text) => ui.set_status_text(text.into()),
         Event::Containers { id, result } => {
             if selected_id(ui).as_deref() != Some(id.as_str()) {

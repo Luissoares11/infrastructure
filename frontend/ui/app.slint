@@ -642,6 +642,9 @@ export component AppWindow inherits Window {
     in-out property <string> backend-url: "";
     in-out property <string> token: "";
     in property <string> app-version: "";
+    in property <string> update-text: "";   // "Update 0.2.0 available", empty when up to date
+    in-out property <string> update-url: "";
+    callback open-update();
     in-out property <bool> sidebar-expanded: false;
     in-out property <string> confirm-id: "";
     in-out property <string> confirm-action: "";
@@ -1096,6 +1099,32 @@ export component AppWindow inherits Window {
                         font-family: Theme.font;
                         font-size: 11px;
                         vertical-alignment: center;
+                    }
+                    if root.update-text != "" : Rectangle {
+                        width: upd-text.preferred-width + 24px;
+                        Rectangle {
+                            y: (parent.height - self.height) / 2;
+                            width: parent.width;
+                            height: 24px;
+                            border-width: 1px;
+                            border-radius: 12px;
+                            border-color: upd-ta.has-hover ? #ffffff : Theme.green;
+                            background: upd-ta.has-hover ? Theme.hover : transparent;
+                            animate background, border-color { duration: 150ms; }
+                            upd-text := Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: root.update-text;
+                                color: Theme.green;
+                                font-family: Theme.font;
+                                font-size: 11px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                            upd-ta := TouchArea {
+                                clicked => { root.open-update(); }
+                            }
+                        }
                     }
                     Rectangle { horizontal-stretch: 1; }
                     Rectangle {

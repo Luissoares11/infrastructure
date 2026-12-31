@@ -269,6 +269,15 @@ Notes:
 - The button is disabled when the machine is offline.
 - Android and iOS have no system terminal to open, so the SSH button is desktop only for now.
 
+## Releases
+The app is called INFRASTRUCTURE. Its version comes from `frontend/Cargo.toml`, and the update banner only shows when the backend reports a newer version.
+
+1. Bump `version` in `frontend/Cargo.toml` (for example 0.2.0).
+2. Run `frontend/scripts/package.sh`. It builds the release and writes `frontend/dist/infrastructure-<version>-linux-x86_64.tar.gz` and a `.sha256` file.
+3. Create the GitHub release and attach both files: `gh release create v<version> frontend/dist/infrastructure-<version>-linux-x86_64.tar.gz frontend/dist/infrastructure-<version>-linux-x86_64.tar.gz.sha256`. While the repo is private, the download page needs a GitHub login.
+4. On the Pi, update `backend/data/app/latest.json` with the new `version` and the release page URL as `download_url`. Running apps read this file through `/api/app/latest`.
+5. Commit the version bump and the docs.
+
 ## Known gaps
 - **Docker module on a real host:** tested in the app with a mock backend (the list, actions and logs screens), and the unreachable path with a real machine. The SSH login to a real Docker host is not set up yet (key and known_hosts on the backend).
 - **Windows and macOS terminal launchers:** the Windows one is written but untested. The macOS one is not done.
