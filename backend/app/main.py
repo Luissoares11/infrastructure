@@ -61,6 +61,7 @@ class Services:
     wol: WolChecker | None = None  # Wake-on-LAN check over SSH, for boxes that set wol_interface
     notifications: Notifications = field(default_factory=Notifications)
     docker: DockerModule = field(default_factory=DockerModule)  # Docker containers module over SSH
+    app_release_file: Path | None = None  # JSON with the newest desktop app version, see /api/app/latest
 
 
 class PowerRequest(BaseModel):
@@ -371,6 +372,26 @@ def create_app(svc: Services) -> FastAPI:
         tail = max(1, min(tail, 1000))
         return {"logs": _docker_call(machine, lambda m: svc.docker.logs(m, container_id, tail))}
 
+    @router.get("/api/app/latest")
+    def app_latest() -> dict:
+        """Newest desktop app release, from data/app/latest.json (written by hand on each release).
+
+        Shape: {"version": "0.2.0", "download_url": "http://.../homelab-app-0.2.0-linux.tar.gz", "notes": "..."}
+        Missing file: {"version": null}, which means "no update information".
+        """
+        if svc.app_release_file is None or not svc.app_release_file.exists():
+            return {"version": None}
+        try:
+            data = json.loads(svc.app_release_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            log.warning("app release file is unreadable: %s", svc.app_release_file)
+            return {"version": None}
+        return {
+            "version": str(data.get("version") or "") or None,
+            "download_url": data.get("download_url"),
+            "notes": data.get("notes") or "",
+        }
+
     @router.get("/api/notifications")
     def get_notifications(since: str | None = None) -> list[dict]:
         """Newest first. Each entry: time, level (info, warning, error), machine_id, message."""
@@ -451,6 +472,7 @@ def build_services_from_env() -> Services:
         log_file=log_file,
         wol=WolChecker(system.wake_on_lan_setting, notifications),
         notifications=notifications,
+        app_release_file=Path(os.environ.get("APP_RELEASE_FILE", backend_dir / "data" / "app" / "latest.json")),
     )
 
 

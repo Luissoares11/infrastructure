@@ -52,6 +52,15 @@ pub struct Container {
     pub running: bool,
 }
 
+/// Newest desktop app release, from the backend's /api/app/latest.
+#[derive(Deserialize, Clone, Debug)]
+pub struct AppRelease {
+    pub version: Option<String>,
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub notes: String,
+}
+
 #[derive(Deserialize, Clone, Debug)]
 pub struct ActionReply {
     pub message: String,
@@ -143,6 +152,10 @@ impl Client {
             .await
             .map_err(|e| format!("cannot reach backend: {e}"))?;
         decode(resp).await
+    }
+
+    pub async fn app_latest(&self) -> Result<AppRelease, String> {
+        self.get("/api/app/latest").await
     }
 
     /// Containers of the Docker module on one machine, running and stopped.

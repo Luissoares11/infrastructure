@@ -104,6 +104,7 @@ fn iso_utc(now: SystemTime) -> String {
 fn main() -> Result<(), slint::PlatformError> {
     let _ = started_at(); // fix the start time before anything else runs
     let ui = AppWindow::new()?;
+    ui.set_app_version(env!("CARGO_PKG_VERSION").into()); // one place to bump: Cargo.toml
 
     let saved = settings::load();
     ui.set_backend_url(saved.backend_url.clone().into());

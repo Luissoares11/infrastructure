@@ -257,3 +257,25 @@ def test_docker_containers_parses_and_needs_the_docker_module():
         _parse_machine({"id": "c", "name": "C", "type": "vm", "docker_containers": ["paper"]})
     with pytest.raises(ConfigError):
         _parse_machine({"id": "d", "name": "D", "type": "vm", "modules": ["docker"], "docker_containers": "paper"})
+
+
+# ---- desktop app release info -------------------------------------------------
+
+def test_app_latest_without_file_says_no_update_info(tmp_path):
+    client, svc = _api(_client_for(FakeClient([])))
+    svc.app_release_file = tmp_path / "missing.json"
+    assert client.get("/api/app/latest", headers=AUTH).json() == {"version": None}
+
+
+def test_app_latest_reads_the_release_file(tmp_path):
+    release = tmp_path / "latest.json"
+    release.write_text('{"version": "0.2.0", "download_url": "http://pi:8000/dl/app.tar.gz", "notes": "Docker module"}')
+    client, svc = _api(_client_for(FakeClient([])))
+    svc.app_release_file = release
+    body = client.get("/api/app/latest", headers=AUTH).json()
+    assert body == {"version": "0.2.0", "download_url": "http://pi:8000/dl/app.tar.gz", "notes": "Docker module"}
+
+
+def test_app_latest_needs_the_token(tmp_path):
+    client, svc = _api(_client_for(FakeClient([])))
+    assert client.get("/api/app/latest").status_code == 401
