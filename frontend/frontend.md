@@ -274,8 +274,8 @@ The app is called INFRASTRUCTURE. Its version comes from `frontend/Cargo.toml`, 
 
 1. Bump `version` in `frontend/Cargo.toml` (for example 0.2.0).
 2. Run `frontend/scripts/package.sh`. It builds the release and writes `frontend/dist/infrastructure-<version>-linux-x86_64.tar.gz` and a `.sha256` file.
-3. Create the GitHub release and attach both files: `gh release create v<version> frontend/dist/infrastructure-<version>-linux-x86_64.tar.gz frontend/dist/infrastructure-<version>-linux-x86_64.tar.gz.sha256`. While the repo is private, the download page needs a GitHub login.
-4. On the Pi, update `backend/data/app/latest.json` with the new `version` and the release page URL as `download_url`. Running apps read this file through `/api/app/latest`.
+3. Create the GitHub release and attach both files: `gh release create v<version> frontend/dist/infrastructure-<version>-linux-x86_64.tar.gz frontend/dist/infrastructure-<version>-linux-x86_64.tar.gz.sha256`. The repo is public, so no login is needed to download.
+4. Nothing to do on the Pi. The backend asks GitHub for the latest release (`APP_RELEASE_REPO`, default `Luissoares11/infrastructure`) and caches the answer for an hour. `backend/data/app/latest.json` is only a fallback for when GitHub can't be reached.
 5. Commit the version bump and the docs.
 
 ## Known gaps

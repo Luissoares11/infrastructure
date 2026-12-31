@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
 from . import system
+from .app_release import GitHubReleaseSource
 from .config import Machine, load_machines
 from .docker_module import CONTAINER_ACTIONS, CONTAINER_ID_RE, ContainerHidden, DockerModule, DockerUnavailable
 from .notifications import Notifications
@@ -61,7 +62,8 @@ class Services:
     wol: WolChecker | None = None  # Wake-on-LAN check over SSH, for boxes that set wol_interface
     notifications: Notifications = field(default_factory=Notifications)
     docker: DockerModule = field(default_factory=DockerModule)  # Docker containers module over SSH
-    app_release_file: Path | None = None  # JSON with the newest desktop app version, see /api/app/latest
+    app_release_source: GitHubReleaseSource | None = None  # newest GitHub release, asked at most hourly
+    app_release_file: Path | None = None  # fallback: hand-written JSON, used when GitHub has no answer
 
 
 class PowerRequest(BaseModel):
@@ -374,11 +376,15 @@ def create_app(svc: Services) -> FastAPI:
 
     @router.get("/api/app/latest")
     def app_latest() -> dict:
-        """Newest desktop app release, from data/app/latest.json (written by hand on each release).
+        """Newest desktop app release: the latest GitHub release, else the fallback file.
 
-        Shape: {"version": "0.2.0", "download_url": "http://.../homelab-app-0.2.0-linux.tar.gz", "notes": "..."}
-        Missing file: {"version": null}, which means "no update information".
+        Shape: {"version": "0.2.0", "download_url": "https://github.com/.../releases/tag/v0.2.0", "notes": ""}
+        Nothing known: {"version": null}, which means "no update information".
         """
+        if svc.app_release_source is not None:
+            release = svc.app_release_source.latest()
+            if release is not None:
+                return {"version": release.version, "download_url": release.download_url, "notes": ""}
         if svc.app_release_file is None or not svc.app_release_file.exists():
             return {"version": None}
         try:
@@ -472,6 +478,7 @@ def build_services_from_env() -> Services:
         log_file=log_file,
         wol=WolChecker(system.wake_on_lan_setting, notifications),
         notifications=notifications,
+        app_release_source=GitHubReleaseSource(os.environ.get("APP_RELEASE_REPO", "Luissoares11/infrastructure")),
         app_release_file=Path(os.environ.get("APP_RELEASE_FILE", backend_dir / "data" / "app" / "latest.json")),
     )
 
